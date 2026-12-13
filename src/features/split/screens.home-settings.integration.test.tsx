@@ -17,6 +17,8 @@ import {
   ToastAndroid,
 } from "react-native";
 import * as domain from "../../domain";
+import app from "../../../app.json";
+import { WhatsNewProvider } from "./screens/home/WhatsNewGate";
 import {
   applyDefaultStorePreviews,
   buildRecordFixture,
@@ -1621,6 +1623,27 @@ describe("split screens", () => {
     fireEvent.press(screen.getByLabelText("Open Settings"));
     expect(screen.getByText("Split Bill").props.fontSize).toBe(homeTitleSize);
     expect(within(screen.getByTestId("settings-tab-scroll")).queryByText("Settings")).toBeNull();
+  });
+
+  it("shows the configured app version in Info without an available announcement", () => {
+    render(<HomeScreen />);
+    fireEvent.press(screen.getByLabelText("Open Settings"));
+    const settings = within(screen.getByTestId("settings-tab-scroll"));
+    expect(settings.getByText("Info")).toBeTruthy();
+    expect(settings.getByText("App version")).toBeTruthy();
+    expect(settings.getByText(app.expo.version)).toBeTruthy();
+    expect(settings.queryByRole("button", { name: "App version" })).toBeNull();
+    expect(settings.queryByRole("button", { name: "What’s New" })).toBeNull();
+  });
+
+  it("opens pending What's New announcements from Info", async () => {
+    render(<WhatsNewProvider><HomeScreen /></WhatsNewProvider>);
+    fireEvent.press(await screen.findByText("See Later"));
+    fireEvent.press(screen.getByLabelText("Open Settings"));
+    const settings = within(screen.getByTestId("settings-tab-scroll"));
+    expect(settings.getByText(app.expo.version)).toBeTruthy();
+    fireEvent.press(settings.getByRole("button", { name: "What’s New" }));
+    expect(screen.getByRole("button", { name: "Close What’s New" })).toBeTruthy();
   });
 
   it("does not show a settings save button and still hides navigation while the tag editor is open", () => {

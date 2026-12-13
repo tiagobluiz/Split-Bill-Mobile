@@ -17,6 +17,7 @@ import {
 } from "react-native";
 import { ScrollView } from "react-native";
 import * as domain from "../../domain";
+import { PALETTE } from "../../theme/palette";
 import {
   applyDefaultStorePreviews,
   buildRecordFixture,
@@ -850,7 +851,7 @@ describe("split screens", () => {
       }),
     ];
 
-    render(<ResultsScreen draftId="draft-1" />);
+    const { rerender } = render(<ResultsScreen draftId="draft-1" />);
 
     const resultsContent = within(screen.getByTestId("results-content-scroll"));
     expect(resultsContent.getByText("Total bill")).toBeTruthy();
@@ -864,10 +865,27 @@ describe("split screens", () => {
     expect(screen.getAllByText(/3[,.]00|€\s?3[,.]00|EUR\s?3[,.]00/).length).toBeGreaterThan(0);
     expect(screen.getByText("Settled")).toBeTruthy();
     expect(screen.getAllByText("Owes you")).toHaveLength(1);
-    fireEvent.press(screen.getByText("Bruno"));
+
+    const expectPaymentIndicators = (paidId: string, unpaidId: string) => {
+      const paid = screen.getByTestId(`results-payment-status-${paidId}`);
+      const unpaid = screen.getByTestId(`results-payment-status-${unpaidId}`);
+      expect(paid).toHaveStyle({ backgroundColor: PALETTE.success });
+      expect(within(paid).getByTestId("results-paid-check")).toBeTruthy();
+      expect(unpaid).toHaveStyle({ borderWidth: 2, borderColor: PALETTE.outline });
+      expect(within(unpaid).queryByTestId("results-paid-check")).toBeNull();
+    };
+
+    expectPaymentIndicators("bruno", "zoe");
+    await act(async () => { fireEvent.press(screen.getByText("Bruno")); });
     expect(mockStoreState.toggleParticipantPaid).toHaveBeenCalledWith("bruno", "draft-1");
-    fireEvent.press(screen.getByText("Zoe"));
+    await act(async () => { fireEvent.press(screen.getByText("Zoe")); });
     expect(mockStoreState.toggleParticipantPaid).toHaveBeenCalledWith("zoe", "draft-1");
+
+    mockStoreState.records = [
+      { ...mockStoreState.records[0], settlementState: { settledParticipantIds: ["zoe"] } },
+    ];
+    rerender(<ResultsScreen draftId="draft-1" />);
+    expectPaymentIndicators("zoe", "bruno");
   });
 
   it("toggles participant paid state when pressing the participant row content", async () => {

@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { BackHandler, Image, Pressable, ScrollView, Switch, View } from "react-native";
-import { ChevronLeft, ChevronRight, Plus, Trash2, Tag, Coins, Globe, List, ChartNoAxesColumn, Sparkles } from "lucide-react-native";
+import { ChevronLeft, ChevronRight, Plus, Trash2, Tag, Coins, Globe, Info, List, ChartNoAxesColumn, Sparkles } from "lucide-react-native";
 import {
   Text as TamaguiText,
   YStack as TamaguiYStack,
 } from "tamagui";
 
 
+import app from "../../../../../app.json";
 import type { SplitSettingsView } from "../../splitSettingsView";
 import {
   getSplitTagDisplayLabel,
@@ -198,11 +199,18 @@ export function HomeSettingsTabContent({
                 <Text fontFamily={FONTS.bodyMedium} fontSize={14} lineHeight={20} color={PALETTE.onSurfaceVariant}>{t("settings.disclaimer.body")}</Text>
               </View>
             </SettingsSection>
-            {whatsNew ? (
-              <SettingsSection title={t("settings.aboutApp")}>
-                <SettingsRow icon={Sparkles} label={t("settings.whatsNew")} onPress={whatsNew.open} />
-              </SettingsSection>
-            ) : null}
+            <SettingsSection title={t("settings.info")}>
+              <View style={rowStyle}>
+                <Info size={22} color={PALETTE.primary} />
+                <Text flex={1} fontFamily={FONTS.bodyBold} fontSize={15} color={PALETTE.onSurface}>
+                  {t("settings.appVersion")}
+                </Text>
+                <Text fontSize={13} color={PALETTE.onSurfaceVariant}>{app.expo.version}</Text>
+              </View>
+              {whatsNew ? (
+                <SettingsRow divider icon={Sparkles} label={t("settings.whatsNew")} onPress={whatsNew.open} />
+              ) : null}
+            </SettingsSection>
           </YStack>
         )}
       </ScrollView>
