@@ -20,6 +20,7 @@ export type ReminderState = {
 };
 
 export type ReminderScheduleInput = {
+  identifier?: string;
   target: ReminderTarget;
   draftId: string;
   participantId?: string;
@@ -196,6 +197,7 @@ export async function scheduleReminder(input: ReminderScheduleInput) {
   await ensureReminderChannel();
   const content = buildReminderContent(input);
   const notificationId = await Notifications.scheduleNotificationAsync({
+    ...(input.identifier ? { identifier: input.identifier } : {}),
     content: {
       title: content.title,
       body: content.body,

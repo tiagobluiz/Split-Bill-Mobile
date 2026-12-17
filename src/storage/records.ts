@@ -205,12 +205,14 @@ function mapRow(row: DatabaseRow): DraftRecord | null {
 }
 
 export async function listRecords() {
-  const rows = await withAppDatabaseRetry((db) =>
-    db.getAllAsync<DatabaseRow>(
-      "SELECT id, status, step, payload, created_at, updated_at, completed_at FROM split_records"
-    )
+  return (await withAppDatabaseRetry(readRecords)).sort((left, right) => compareSplitDates(left, right, true));
+}
+
+export async function readRecords(db: SQLiteDatabase) {
+  const rows = await db.getAllAsync<DatabaseRow>(
+    "SELECT id, status, step, payload, created_at, updated_at, completed_at FROM split_records"
   );
-  return rows.map(mapRow).filter((row): row is DraftRecord => Boolean(row)).sort((left, right) => compareSplitDates(left, right, true));
+  return rows.map(mapRow).filter((row): row is DraftRecord => Boolean(row));
 }
 
 export async function getRecordById(id: string) {
@@ -338,6 +340,18 @@ function toRawRow(record: DraftRecord): RawSplitRow {
   return { id: record.id, status: record.status, step: record.step,
     payload: JSON.stringify({ values: record.values, settlementState: record.settlementState ?? getDefaultSettlementState(), reminderState: record.reminderState ?? getDefaultReminderState() }),
     created_at: record.createdAt, updated_at: record.updatedAt, completed_at: record.completedAt ?? null };
+}
+
+export async function insertRestoredRecord(tx: SQLiteDatabase, record: IdentifiedRecord) {
+  const row = toRawRow(record);
+  const projection = JSON.stringify(createFinancialProjection(record));
+  await tx.runAsync(`INSERT INTO split_records
+    (id, status, step, payload, created_at, updated_at, completed_at, financial_projection)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  [row.id, row.status, row.step, row.payload, row.created_at, row.updated_at, row.completed_at, projection]);
+  await replacePersonMemberships(tx, record.id, record.values.participants.map((participant) => ({
+    splitId: record.id, participantId: participant.id, personId: participant.personId,
+  })));
 }
 
 async function writeRecords(tx: SQLiteDatabase, records: DraftRecord[], pendingPeople: SavedPerson[] = [], restorePersonIds: string[] = [], incrementGroupUsageId?: string) {
