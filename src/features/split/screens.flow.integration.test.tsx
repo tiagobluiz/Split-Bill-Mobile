@@ -1928,16 +1928,20 @@ describe("split screens", () => {
 
   it("shows summary rows based on quantity and whether a discount is added", () => {
     render(<AssignItemScreen draftId="draft-1" itemId="new" />);
+    const footer = within(screen.getByTestId("measured-floating-footer"));
+    const formatAmount = (cents: number) => domain.formatMoney(cents, "EUR", getDeviceLocale());
+    const calculation = `2 × ${formatAmount(1250)} = ${formatAmount(2500)}`;
     fireEvent.changeText(screen.getByLabelText("Item price"), "12.50");
     expect(screen.getByText("Item total")).toBeTruthy();
     expect(screen.queryByText("Subtotal")).toBeNull();
     expect(screen.queryByText("Discount")).toBeNull();
+    expect(footer.queryByText(/×/)).toBeNull();
 
     fireEvent.changeText(screen.getByLabelText("Quantity"), "2");
-    expect(screen.queryByText("Subtotal")).toBeNull();
-    expect(within(screen.getByTestId("measured-floating-footer")).queryByText(/×/)).toBeNull();
+    expect(footer.getByText("Subtotal")).toBeTruthy();
+    expect(footer.getByText(calculation)).toBeTruthy();
     expect(screen.queryByText("Discount")).toBeNull();
-    const totalValue = screen.getByText(/25[,.]00/);
+    const totalValue = within(screen.getByTestId("item-total-row")).getByText(/25[,.]00/);
     expect(totalValue.props.numberOfLines).toBeUndefined();
     expect(totalValue.props.adjustsFontSizeToFit).toBeUndefined();
     expect(StyleSheet.flatten(totalValue.props.style).textAlign).toBe("right");
@@ -1947,16 +1951,15 @@ describe("split screens", () => {
     expect(screen.getByText("Subtotal")).toBeTruthy();
     expect(screen.getByText("Discount (0%)")).toBeTruthy();
     expect(within(screen.getByTestId("discount-input-shell")).queryByText("%")).toBeNull();
-    expect(within(screen.getByTestId("measured-floating-footer")).queryByText(/×/)).toBeNull();
     fireEvent.changeText(screen.getByLabelText("Discount"), "10");
     expect(screen.getByText("Discount (10%)")).toBeTruthy();
+    expect(footer.getByText(calculation)).toBeTruthy();
     fireEvent.changeText(screen.getByLabelText("Quantity"), "1");
     expect(screen.getByText("Subtotal")).toBeTruthy();
-    expect(screen.queryByText(/× 1/)).toBeNull();
+    expect(footer.queryByText(/×/)).toBeNull();
     expect(screen.getByText("Discount (10%)")).toBeTruthy();
     fireEvent.press(screen.getByLabelText("EUR"));
     expect(screen.getByText("Discount (€)")).toBeTruthy();
-    expect(within(screen.getByTestId("measured-floating-footer")).queryByText(/×/)).toBeNull();
     const inputShell = within(screen.getByTestId("discount-input-shell"));
     expect(inputShell.queryByText("%")).toBeNull();
     expect(inputShell.queryByText("€")).toBeNull();
@@ -3683,6 +3686,11 @@ describe("split screens", () => {
 
     render(<SplitItemScreen draftId="draft-1" itemId="item-1" />);
     expect(screen.queryByText("Almost there")).toBeNull();
+    expect(screen.queryByText("Tap to include")).toBeNull();
+    expect(screen.getByLabelText("Skip this item for now")).toBeTruthy();
+    expect(mockStoreState.saveItemSplit).not.toHaveBeenCalled();
+
+    fireEvent.press(screen.getByLabelText("Exclude all split participants"));
     fireEvent.press(screen.getByText("Confirm & Split Next"));
     expect(screen.getByText("Almost there")).toBeTruthy();
     expect(
@@ -3693,10 +3701,10 @@ describe("split screens", () => {
     expect(screen.queryByText("Almost there")).toBeNull();
 
     fireEvent.press(screen.getByLabelText("Include all split participants"));
-    expect(mockStoreState.saveItemSplit).not.toHaveBeenCalled();
-    fireEvent.press(screen.getByLabelText("Exclude all split participants"));
-    fireEvent.press(screen.getByLabelText("Include all split participants"));
     fireEvent.press(screen.getByLabelText("Toggle even split for Ana"));
+    fireEvent.press(screen.getByText("Shares"));
+    fireEvent.press(screen.getByText("Even"));
+    expect(screen.getAllByText("Tap to include")).toHaveLength(1);
     fireEvent.press(screen.getByLabelText("Back"));
     expect(mockReplace).toHaveBeenCalledWith("/split/draft-1/overview");
 
@@ -5294,7 +5302,7 @@ describe("split screens", () => {
               allocations: buildRecord().values.items[0].allocations.map(
                 (allocation) => ({
                   ...allocation,
-                  evenIncluded: false,
+                  evenIncluded: allocation.participantId !== "ana",
                 }),
               ),
             },
@@ -5311,7 +5319,31 @@ describe("split screens", () => {
     ).toBeGreaterThan(0);
 
     rerender(<SplitItemScreen draftId="draft-1" itemId="item-even" />);
-    expect(screen.getAllByText("Tap to include").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Tap to include")).toHaveLength(1);
+  });
+
+  it("preselects everyone when first switching from shares to even", () => {
+    const record = buildRecord();
+    const sourceItem = record.values.items[0]!;
+    const item = {
+      ...sourceItem,
+      price: "4.50",
+      quantity: 3,
+      discount: { type: "fixed" as const, value: "1.50" },
+      splitMode: "shares" as const,
+      allocations: sourceItem.allocations.map((allocation) => ({ ...allocation, evenIncluded: false })),
+    };
+    mockStoreState.records = [{ ...record, values: { ...record.values, items: [item] } }];
+
+    render(<SplitItemScreen draftId="draft-1" itemId={item.id} />);
+    const footer = () => within(screen.getByTestId("measured-floating-footer"));
+    expect(footer().queryByText(/×/)).toBeNull();
+
+    fireEvent.press(screen.getByText("Even"));
+    expect(screen.queryByText("Tap to include")).toBeNull();
+    const share = domain.formatMoney(400, record.values.currency, getDeviceLocale());
+    expect(footer().getByText(`${share}/share`)).toBeTruthy();
+    expect(footer().queryByText(/×/)).toBeNull();
   });
 });
 

@@ -49,6 +49,8 @@ export function SplitItemScreen({
 }) {
   const { t } = useTranslation();
   const record = useRecord(draftId);
+  const sourceItem = record?.values.items.find((entry) => entry.id === itemId);
+  const hasSavedAssignment = sourceItem ? isItemAssigned(sourceItem) : false;
   const { saveItemSplit, settings } = useSplitStore(
     useShallow((state) => ({
       saveItemSplit: state.saveItemSplit,
@@ -74,18 +76,13 @@ export function SplitItemScreen({
     useFloatingFooterInset({ fallbackHeight: 196 });
 
   useEffect(() => {
-    if (!record) {
-      return;
-    }
-
-    const sourceItem = record.values.items.find((entry) => entry.id === itemId);
     if (sourceItem) {
-      const sourceAllocations = cloneAllocations(sourceItem.allocations);
+      const initialItem = cloneItem(sourceItem);
       modeAllocationsRef.current = {
         even:
-          sourceItem.splitMode === "even"
-            ? sourceAllocations
-            : cloneAllocations(sourceItem.allocations),
+          sourceItem.splitMode === "even" && hasSavedAssignment
+            ? initialItem.allocations
+            : initialItem.allocations.map((allocation) => ({ ...allocation, evenIncluded: true })),
         shares:
           sourceItem.splitMode === "shares"
             ? cloneAllocations(sourceItem.allocations)
@@ -95,14 +92,17 @@ export function SplitItemScreen({
             ? cloneAllocations(sourceItem.allocations)
             : resetPercentAllocations(cloneAllocations(sourceItem.allocations)),
       };
-      setWorkingItem(cloneItem(sourceItem));
+      if (initialItem.splitMode === "even") {
+        initialItem.allocations = modeAllocationsRef.current.even;
+      }
+      setWorkingItem(initialItem);
       setSplitNoticeMessages([]);
       return;
     }
     modeAllocationsRef.current = null;
     setWorkingItem(null);
     setSplitNoticeMessages([]);
-  }, [itemId, record]);
+  }, [hasSavedAssignment, sourceItem]);
 
   useEffect(() => {
     Animated.timing(compactHeaderAnimatedValue, {
@@ -163,7 +163,7 @@ export function SplitItemScreen({
   );
   const canSkipItem =
     isVisibleItem(item) &&
-    !isItemAssigned(item) &&
+    !hasSavedAssignment &&
     !skippedItemIdsRef.current.has(item.id);
   const ctaLabel = pendingNextItemId
     ? t("flow.splitItem.confirmNext")

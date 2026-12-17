@@ -7,7 +7,7 @@ import { Text as TText, XStack as TXStack, YStack as TYStack } from "tamagui";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "../../../../i18n/provider";
 import { useSplitStore } from "../../store";
-import { getPersonNameValidationMessage, normalizePersonNameInput, PERSON_NAME_MAX_LENGTH, validatePersonName } from "../../people";
+import { getPersonNameValidationMessage, normalizePersonNameInput, validatePersonName } from "../../people";
 import { discardTemporaryPersonPhoto, persistPersonPhoto, removePersonPhoto } from "../../personPhotos";
 import { FONTS, PALETTE } from "../../../../theme/palette";
 
@@ -30,7 +30,21 @@ export function ProfileSetupGate() {
 
   const normalizedName = normalizePersonNameInput(name);
   const nameValidation = useMemo(() => validatePersonName(name, settings.people, settings.ownerPersonId), [name, settings.ownerPersonId, settings.people]);
-  const invalidName = Boolean(nameValidation);
+  const isNameTooLong = nameValidation?.reason === "max";
+  const isNextDisabled = busy || (nameValidation !== null && !isNameTooLong);
+  const nameHint = nameValidation?.reason === "reserved" || nameValidation?.reason === "duplicate"
+    ? getPersonNameValidationMessage(nameValidation, t)
+    : "";
+
+  const continueToPhoto = () => {
+    if (isNextDisabled) return;
+    if (isNameTooLong) {
+      setError(t("settings.ownerNameRequired"));
+      return;
+    }
+    setError("");
+    setStep("photo");
+  };
 
   const pickPhoto = async (camera: boolean) => {
     setError("");
@@ -55,7 +69,7 @@ export function ProfileSetupGate() {
   };
 
   const finish = async () => {
-    if (invalidName || busy) {
+    if (nameValidation || busy) {
       setError(getPersonNameValidationMessage(nameValidation, t));
       return;
     }
@@ -119,11 +133,20 @@ export function ProfileSetupGate() {
             <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1, paddingHorizontal: 24, paddingTop: 82 }}>
               <Text color={PALETTE.onSurface} fontFamily={FONTS.headlineBlack} fontSize={30} textAlign="center">{t("profileSetup.nameTitle")}</Text>
               <Text marginTop={10} color={PALETTE.onSurfaceVariant} fontFamily={FONTS.body} fontSize={17} lineHeight={25} textAlign="center">{t("profileSetup.nameDescription")}</Text>
-              <TextInput value={name} onChangeText={(value) => { setName(value); setError(""); }} placeholder={t("settings.ownerNamePlaceholder")} placeholderTextColor={PALETTE.inputPlaceholder} maxLength={PERSON_NAME_MAX_LENGTH} autoCapitalize="words" autoCorrect={false} returnKeyType="done" onSubmitEditing={() => { if (!invalidName) setStep("photo"); }} style={{ minHeight: 68, borderRadius: 20, borderWidth: 1.5, borderColor: PALETTE.surfaceContainer, backgroundColor: PALETTE.surfaceContainerLowest, marginTop: 56, paddingHorizontal: 18, fontFamily: FONTS.body, fontSize: 17, color: PALETTE.onSurface }} />
-              {nameValidation ? <Text marginTop={10} color={PALETTE.danger} fontFamily={FONTS.bodyMedium} textAlign="center">{getPersonNameValidationMessage(nameValidation, t)}</Text> : null}
-              {error ? <Text marginTop={10} color={PALETTE.danger} fontFamily={FONTS.bodyMedium} textAlign="center">{error}</Text> : null}
+              <TextInput
+                value={name}
+                onChangeText={(value) => { setName(value); setError(""); }}
+                placeholder={t("settings.ownerNamePlaceholder")}
+                placeholderTextColor={PALETTE.inputPlaceholder}
+                autoCapitalize="words"
+                autoCorrect={false}
+                returnKeyType="next"
+                onSubmitEditing={continueToPhoto}
+                style={{ minHeight: 68, borderRadius: 20, borderWidth: 1.5, borderColor: PALETTE.surfaceContainer, backgroundColor: PALETTE.surfaceContainerLowest, marginTop: 56, paddingHorizontal: 18, fontFamily: FONTS.body, fontSize: 17, color: PALETTE.onSurface }}
+              />
+              {nameHint || error ? <Text accessibilityLiveRegion="polite" marginTop={10} color={PALETTE.danger} fontFamily={FONTS.bodyMedium} textAlign="center">{nameHint || error}</Text> : null}
             </ScrollView>
-            <View style={{ paddingHorizontal: 24, gap: 10 }}><PrimaryButton label={t("profileSetup.next")} disabled={invalidName || busy} onPress={() => { setError(""); setStep("photo"); }} /></View>
+            <View style={{ paddingHorizontal: 24, gap: 10 }}><PrimaryButton label={t("profileSetup.next")} disabled={isNextDisabled} onPress={continueToPhoto} /></View>
           </> : <>
             <ScrollView contentContainerStyle={{ flexGrow: 1, paddingHorizontal: 24, paddingTop: 78, alignItems: "center" }} keyboardShouldPersistTaps="handled">
               <Text color={PALETTE.onSurface} fontFamily={FONTS.headlineBlack} fontSize={29} textAlign="center">{t("profileSetup.photoTitle")}</Text>

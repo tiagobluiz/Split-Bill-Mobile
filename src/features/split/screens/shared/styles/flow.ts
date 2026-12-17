@@ -449,7 +449,8 @@ export const flowStyles = {
       backgroundColor: "#b4b3b0",
     },
   resultsStatusIconOwed: {
-      backgroundColor: PALETTE.primary,
+      borderWidth: 2,
+      borderColor: PALETTE.outline,
     },
   resultsStatusIconSettled: {
       backgroundColor: PALETTE.success,
