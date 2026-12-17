@@ -79,35 +79,23 @@ type SettingsRow = {
   payload: string;
 };
 
-export async function getAppSettings() {
-  const translationDefaults = getDefaultTranslationSettings(getDeviceLocale());
-  const row = await withAppDatabaseRetry((db) =>
-    db.getFirstAsync<SettingsRow>(
-      "SELECT key, payload FROM app_settings WHERE key = ?",
-      [SETTINGS_KEY]
-    )
-  );
-  if (!row) {
-    return getDefaultSettings();
-  }
+async function readSettingsRow(db: SQLiteDatabase) {
+  return db.getFirstAsync<SettingsRow>("SELECT key, payload FROM app_settings WHERE key = ?", [SETTINGS_KEY]);
+}
 
-  let parsed: Partial<AppSettings> & { trackPaymentsFeatureEnabled?: unknown };
-  try {
-    const payload = JSON.parse(row.payload) as unknown;
-    if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
-      return getDefaultSettings();
-    }
-    parsed = payload as Partial<AppSettings> & { trackPaymentsFeatureEnabled?: unknown };
-  } catch {
-    return getDefaultSettings();
-  }
-  if (Object.prototype.hasOwnProperty.call(parsed, "humour")) {
+export async function readAppSettings(db: SQLiteDatabase) {
+  return normalizeSettings(await readSettingsRow(db));
+}
+
+export async function getAppSettings() {
+  const row = await withAppDatabaseRetry(readSettingsRow);
+  const parsed = readSettingsPayload(row);
+  if (parsed && Object.prototype.hasOwnProperty.call(parsed, "humour")) {
     try {
       await withDatabaseTransaction(async (db) => {
-        const current = await db.getFirstAsync<SettingsRow>("SELECT key, payload FROM app_settings WHERE key = ?", [SETTINGS_KEY]);
-        if (!current) return;
-        const payload = JSON.parse(current.payload);
-        if (!payload || typeof payload !== "object" || Array.isArray(payload) || !("humour" in payload)) return;
+        const current = await readSettingsRow(db);
+        const payload = readSettingsPayload(current);
+        if (!payload || !("humour" in payload)) return;
         delete payload.humour;
         await db.runAsync("UPDATE app_settings SET payload = ? WHERE key = ?", [JSON.stringify(payload), SETTINGS_KEY]);
       });
@@ -115,6 +103,26 @@ export async function getAppSettings() {
       console.warn("[Split Bill storage] Could not remove legacy tone", error);
     }
   }
+  return normalizeSettings(row);
+}
+
+function readSettingsPayload(row: SettingsRow | null) {
+  if (!row) return null;
+  try {
+    const payload = JSON.parse(row.payload) as unknown;
+    if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
+      return null;
+    }
+    return payload as Partial<AppSettings> & { trackPaymentsFeatureEnabled?: unknown };
+  } catch {
+    return null;
+  }
+}
+
+function normalizeSettings(row: SettingsRow | null) {
+  const parsed = readSettingsPayload(row);
+  if (!parsed) return getDefaultSettings();
+  const translationDefaults = getDefaultTranslationSettings(getDeviceLocale());
   const balanceFeatureEnabled = typeof parsed.trackPaymentsFeatureEnabled === "boolean"
     ? parsed.trackPaymentsFeatureEnabled
     : typeof parsed.balanceFeatureEnabled === "boolean" ? parsed.balanceFeatureEnabled : true;
@@ -163,6 +171,12 @@ export async function getAppSettings() {
       : [],
   };
   return settings;
+}
+
+export async function replacePortableSettings(db: SQLiteDatabase, settings: Omit<AppSettings, "pdfDownloadDirectoryUri">) {
+  const localSettings = await readAppSettings(db);
+  await db.runAsync("DELETE FROM app_settings WHERE key = ?", [SETTINGS_KEY]);
+  await writeAppSettings(db, { ...settings, pdfDownloadDirectoryUri: localSettings.pdfDownloadDirectoryUri });
 }
 
 export async function writeAppSettings(db: SQLiteDatabase, patch: Partial<AppSettings>) {

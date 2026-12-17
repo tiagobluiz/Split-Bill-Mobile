@@ -41,4 +41,14 @@ export const announcements: readonly { version: string; slides: readonly WhatsNe
       },
     ],
   },
+  {
+    version: "2.16.0",
+    slides: [
+      {
+        image: require("../../../../../assets/whats-new-backup.jpg"),
+        title: "whatsNew.backup.title",
+        paragraphs: ["whatsNew.backup.description", "whatsNew.backup.passphrase"],
+      },
+    ],
+  },
 ];

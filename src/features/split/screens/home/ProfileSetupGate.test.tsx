@@ -45,6 +45,7 @@ describe("ProfileSetupGate", () => {
     const first = renderGate();
     expect(screen.getByText("Welcome!")).toBeTruthy();
     fireEvent.press(screen.getByText("Let’s go"));
+    expect(screen.queryByText("Please choose a short name for yourself.")).toBeNull();
     expect(screen.getByRole("button", { name: "Next" }).props.accessibilityState.disabled).toBe(true);
     fireEvent.changeText(screen.getByPlaceholderText("e.g. Tiago"), "  Ana   Silva ");
     fireEvent.press(screen.getByText("Next"));
@@ -115,13 +116,23 @@ describe("ProfileSetupGate", () => {
     expect(jest.requireMock("../../personPhotos").removePersonPhoto).toHaveBeenCalledWith("file:///owned/old-profile.png");
   });
 
-  it("rejects an over-limit name even if input bypasses the native character cap", () => {
+  it("shows the short-name warning only after trying to continue with an over-limit name", () => {
     renderGate();
     fireEvent.press(screen.getByText("Let’s go"));
-    fireEvent.changeText(screen.getByPlaceholderText("e.g. Tiago"), "A".repeat(26));
-    expect(screen.getByRole("button", { name: "Next" }).props.accessibilityState.disabled).toBe(true);
-    expect(screen.getByText("Keep participant names under 25 characters.")).toBeTruthy();
+    const nameInput = screen.getByPlaceholderText("e.g. Tiago");
+    const warning = "Please choose a short name for yourself.";
+    fireEvent.changeText(nameInput, "A".repeat(26));
+    expect(screen.queryByText(warning)).toBeNull();
+    expect(screen.getByRole("button", { name: "Next" }).props.accessibilityState.disabled).toBe(false);
+    fireEvent.press(screen.getByRole("button", { name: "Next" }));
+    expect(screen.getByText(warning)).toBeTruthy();
+    expect(screen.queryByText("Add a profile photo?")).toBeNull();
     expect(mockStoreState.updateOwnerProfile).not.toHaveBeenCalled();
+
+    fireEvent.changeText(nameInput, "A".repeat(25));
+    expect(screen.queryByText(warning)).toBeNull();
+    fireEvent(nameInput, "submitEditing");
+    expect(screen.getByText("Add a profile photo?")).toBeTruthy();
   });
 
   it("keeps setup open and retains the name when saving fails", async () => {

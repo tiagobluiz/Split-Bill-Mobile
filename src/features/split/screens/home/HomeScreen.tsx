@@ -1,10 +1,9 @@
 import { selectSplitSettings } from "../../splitSettingsView";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, BackHandler, Pressable, ToastAndroid, View } from "react-native";
+import { Alert, BackHandler, ToastAndroid } from "react-native";
 import { router, useFocusEffect } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useShallow } from "zustand/react/shallow";
-import { Text as TamaguiText, YStack as TamaguiYStack } from "tamagui";
 
 import {
   AppScreen,
@@ -16,7 +15,6 @@ import {
   trackSplitFlowStarted,
   trackSplitTagsUsed,
 } from "../../../../lib/telemetry";
-import { FONTS, PALETTE } from "../../../../theme/palette";
 import { useTranslation } from "../../../../i18n/provider";
 import { useSplitStore } from "../../store";
 import { HomeTabBar, type HomeTabKey } from "../shared/homeParts";
@@ -41,6 +39,7 @@ import { countSplitTagUsage } from "../../../../storage/splitList";
 import { buildRecordRoute } from "../../routes";
 import type { ReminderEntry } from "../../reminders";
 import { useTimedUndoNotice } from "../shared/useTimedUndoNotice";
+import { DELETE_UNDO_MS, DeleteUndoBanner } from "../shared/DeleteUndoBanner";
 import { screenStyles } from "../shared/styles";
 import {
   isDefaultSplitTag,
@@ -48,8 +47,6 @@ import {
   type SplitTagIcon,
 } from "../../tags";
 
-const Text = TamaguiText as any;
-const YStack = TamaguiYStack as any;
 
 type SplitReminderUndoItem = { recordId: string; scheduledForIso: string };
 
@@ -297,7 +294,7 @@ export function HomeScreenView() {
     setPendingDelete(nextPending);
     deleteTimeoutRef.current = setTimeout(() => {
       void commitPendingDelete(nextPending);
-    }, 4000);
+    }, DELETE_UNDO_MS);
   };
 
   useEffect(() => {
@@ -623,44 +620,12 @@ export function HomeScreenView() {
         hideHomeFooter ? null : (
           <StackedFloatingFooter attached onMeasuredHeight={onMeasuredHeight}>
             {pendingDelete ? (
-              <View style={screenStyles.undoBanner}>
-                <YStack flex={1} gap="$1">
-                  <Text
-                    fontFamily={FONTS.bodyBold}
-                    fontSize={14}
-                    color={PALETTE.onPrimary}
-                  >
-                    {t("home.undoSplitDeleted")}
-                  </Text>
-                  <Text
-                    fontFamily={FONTS.bodyMedium}
-                    fontSize={12}
-                    color="rgba(255,255,255,0.82)"
-                  >
-                    {pendingDelete.title}
-                  </Text>
-                </YStack>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Undo delete"
-                  style={screenStyles.undoButton}
-                  onPress={() => {
-                    clearTimeout(deleteTimeoutRef.current);
-                    deleteTimeoutRef.current = null;
-                    setPendingDelete(null);
-                  }}
-                >
-                  <Text
-                    fontFamily={FONTS.bodyBold}
-                    fontSize={12}
-                    color={PALETTE.onPrimary}
-                    textTransform="uppercase"
-                    letterSpacing={1.6}
-                  >
-                    {t("common.undo")}
-                  </Text>
-                </Pressable>
-              </View>
+              <DeleteUndoBanner message={t("home.undoSplitDeleted")} title={pendingDelete.title}
+                undoLabel="Undo delete" onUndo={() => {
+                  clearTimeout(deleteTimeoutRef.current);
+                  deleteTimeoutRef.current = null;
+                  setPendingDelete(null);
+                }} />
             ) : null}
             <HomeTabBar activeTab={activeTab} onChange={attemptTabChange} />
           </StackedFloatingFooter>

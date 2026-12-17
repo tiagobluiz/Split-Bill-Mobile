@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
-import { BackHandler, Image, Pressable, ScrollView, Switch, View } from "react-native";
-import { ChevronLeft, ChevronRight, Plus, Trash2, Tag, Coins, Globe, List, ChartNoAxesColumn, Sparkles } from "lucide-react-native";
+import { BackHandler, Image, Platform, Pressable, ScrollView, Switch, View } from "react-native";
+import { Archive, ChevronLeft, ChevronRight, Plus, Trash2, Tag, Coins, Globe, Info, List, ChartNoAxesColumn, Sparkles } from "lucide-react-native";
 import {
   Text as TamaguiText,
   YStack as TamaguiYStack,
 } from "tamagui";
 
 
+import app from "../../../../../app.json";
 import type { SplitSettingsView } from "../../splitSettingsView";
 import {
   getSplitTagDisplayLabel,
@@ -30,6 +31,8 @@ import { TagChip } from "../shared/TagChips";
 import { TagEditorModal } from "../shared/TagEditorModal";
 import { HomeMainHeader } from "./HomeMainHeader";
 import { useWhatsNew } from "./WhatsNewGate";
+import { BackupSettingsScreen } from "./BackupSettingsScreen";
+import { SettingsSection, settingsRowStyle as rowStyle } from "./SettingsSection";
 
 const Text = TamaguiText as any;
 const YStack = TamaguiYStack as any;
@@ -93,6 +96,7 @@ export function HomeSettingsTabContent({
 }) {
   const { t } = useTranslation();
   const [page, setPage] = useState<"overview" | "tags">("overview");
+  const [backupOpen, setBackupOpen] = useState(false);
   const whatsNew = useWhatsNew();
   useEffect(() => {
     if (page === "overview" || tagEditorOpen || pendingTagDeleteId) return;
@@ -192,20 +196,27 @@ export function HomeSettingsTabContent({
             <SettingsSection title={t("settings.features")}>
               <SettingsSwitch divider icon={ChartNoAxesColumn} label={t("settings.balanceHelper.title")} description={t("settings.balanceHelper.shortDescription")} accessibilityLabel={t("settings.balanceHelper.toggleA11y")} value={balanceFeatureEnabledDraft} onChange={setBalanceFeatureEnabledDraft} />
             </SettingsSection>
-            <SettingsSection title={t("settings.data")}>
-              <View style={{ paddingHorizontal: 16, paddingVertical: 14 }}>
-                <Text fontFamily={FONTS.bodyBold} fontSize={15} color={PALETTE.onSurface}>{t("settings.aboutData")}</Text>
-                <Text fontFamily={FONTS.bodyMedium} fontSize={14} lineHeight={20} color={PALETTE.onSurfaceVariant}>{t("settings.disclaimer.body")}</Text>
-              </View>
-            </SettingsSection>
-            {whatsNew ? (
-              <SettingsSection title={t("settings.aboutApp")}>
-                <SettingsRow icon={Sparkles} label={t("settings.whatsNew")} onPress={whatsNew.open} />
+            {Platform.OS === "android" || Platform.OS === "ios" ? (
+              <SettingsSection title={t("settings.data")}>
+                <SettingsRow icon={Archive} label={t("settings.backup.title")} onPress={() => setBackupOpen(true)} />
               </SettingsSection>
             ) : null}
+            <SettingsSection title={t("settings.info")}>
+              <View style={rowStyle}>
+                <Info size={22} color={PALETTE.primary} />
+                <Text flex={1} fontFamily={FONTS.bodyBold} fontSize={15} color={PALETTE.onSurface}>
+                  {t("settings.appVersion")}
+                </Text>
+                <Text fontSize={13} color={PALETTE.onSurfaceVariant}>{app.expo.version}</Text>
+              </View>
+              {whatsNew ? (
+                <SettingsRow divider icon={Sparkles} label={t("settings.whatsNew")} onPress={whatsNew.open} />
+              ) : null}
+            </SettingsSection>
           </YStack>
         )}
       </ScrollView>
+      {backupOpen && <BackupSettingsScreen onClose={() => setBackupOpen(false)} />}
       {pendingDeleteTag && pendingDeleteTagUsageCount === null ? (
         <FormBottomSheet title={t("home.loadingSplits")} onClose={() => setPendingTagDeleteId("")}>
           <Pressable accessibilityRole="button" accessibilityLabel={t("common.cancel")} style={screenStyles.formSheetCancel} onPress={() => setPendingTagDeleteId("")}>
@@ -247,11 +258,7 @@ export function HomeSettingsTabContent({
   );
 }
 
-const rowStyle = { minHeight: 56, paddingHorizontal: 16, paddingVertical: 6, flexDirection: "row" as const, alignItems: "center" as const, gap: 12 };
 const avatarStyle = { width: 48, height: 48, borderRadius: 24 };
-function SettingsSection({ title, children }: { title: string; children: React.ReactNode }) {
-  return <View style={{ gap: 10 }}><Text fontFamily={FONTS.bodyBold} fontSize={12} letterSpacing={1} textTransform="uppercase" color={PALETTE.onSurfaceVariant}>{title}</Text><View style={{ backgroundColor: PALETTE.surfaceContainerLowest, borderRadius: 18, shadowColor: PALETTE.primary, shadowOpacity: 0.05, shadowRadius: 14, shadowOffset: { width: 0, height: 8 }, elevation: 2 }}><View style={{ borderRadius: 18, overflow: "hidden" }}>{children}</View></View></View>;
-}
 function SettingsRow({ icon: Icon, label, subtitle, value, badge, divider, accessibilityLabel, onPress }: { icon: any; label: string; subtitle?: string; value?: string; badge?: boolean; divider?: boolean; accessibilityLabel?: string; onPress: () => void }) {
   return <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? label} onPress={onPress} style={[rowStyle, { borderTopWidth: divider ? 0.5 : 0, borderColor: PALETTE.outlineVariant }]}><Icon size={22} color={PALETTE.primary} /><View style={{ flex: 1 }}><Text fontFamily={FONTS.bodyBold} fontSize={15} color={PALETTE.onSurface}>{label}</Text>{subtitle ? <Text fontSize={12} color={PALETTE.onSurfaceVariant}>{subtitle}</Text> : null}</View>{value ? <Text fontSize={13} color={badge ? PALETTE.primary : PALETTE.onSurfaceVariant} style={{ flexShrink: 0, maxWidth: "45%", ...(badge ? { backgroundColor: PALETTE.secondaryContainer, borderRadius: 16, paddingHorizontal: 10, paddingVertical: 4, overflow: "hidden" } : {}) }}>{value}</Text> : null}<ChevronRight size={18} color={PALETTE.onSurfaceVariant} /></Pressable>;
 }

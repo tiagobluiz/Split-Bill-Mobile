@@ -1,5 +1,5 @@
 import "react-native-gesture-handler";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AppState, Pressable, Text, View } from "react-native";
 import { Stack, router } from "expo-router";
 import { StatusBar } from "expo-status-bar";
@@ -52,12 +52,15 @@ function reportBootstrapFailure(error: unknown, attempt: "initial" | "retry") {
   return message;
 }
 
-function useNotificationObserver(onReminderSignal?: () => Promise<void> | void) {
+function useNotificationObserver(restoringBackup: boolean, onReminderSignal?: () => Promise<void> | void) {
+  const restoreInProgress = useRef(restoringBackup);
+  restoreInProgress.current = restoringBackup;
   useEffect(() => {
     const reconcileReminders = () => {
       void onReminderSignal?.();
     };
     const redirectToReminder = (urlCandidate: unknown) => {
+      if (restoreInProgress.current) return;
       const targetRoute = normalizeInternalRoute(urlCandidate);
       if (targetRoute) {
         router.push(targetRoute);
@@ -104,7 +107,8 @@ function useNotificationObserver(onReminderSignal?: () => Promise<void> | void) 
 
 export default function RootLayout() {
   const reconcileReminders = useSplitStore((state) => state.reconcileReminders);
-  useNotificationObserver(reconcileReminders);
+  const restoringBackup = useSplitStore((state) => state.restoringBackup === true);
+  useNotificationObserver(restoringBackup, reconcileReminders);
   const bootstrap = useSplitStore((state) => state.bootstrap);
   const ready = useSplitStore((state) => state.ready);
   const settings = useSplitStore((state) => state.settings);

@@ -32,9 +32,18 @@ let writeQueue: Promise<unknown> = Promise.resolve();
 
 /** Serialize app writes; retry complete transactions, never individual statements. */
 export function withDatabaseWrite<T>(operation: (db: SQLite.SQLiteDatabase) => Promise<T>): Promise<T> {
-  const pending = writeQueue.catch(() => undefined).then(() => withAppDatabaseRetry(operation));
+  return enqueueDatabaseWrite(() => withAppDatabaseRetry(operation));
+}
+
+function enqueueDatabaseWrite<T>(operation: () => Promise<T>): Promise<T> {
+  const pending = writeQueue.catch(() => undefined).then(operation);
   writeQueue = pending.catch(() => undefined);
   return pending;
+}
+
+/** Use for transactions with file or system side effects that cannot be replayed automatically. */
+export function withNonRetryingDatabaseTransaction<T>(operation: (tx: SQLite.SQLiteDatabase) => Promise<T>): Promise<T> {
+  return enqueueDatabaseWrite(() => runIsolatedTransaction(operation));
 }
 
 export function withDatabaseTransaction<T>(operation: (tx: SQLite.SQLiteDatabase) => Promise<T>): Promise<T> {
