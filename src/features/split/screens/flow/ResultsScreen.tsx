@@ -829,18 +829,14 @@ export function ResultsScreenView({ draftId }: { draftId: string }) {
                           )}
                         </Text>
                       </YStack>
-                      <View style={[screenStyles.resultsStatusIcon, statusIconStyle]}>
+                      <View testID={`results-payment-status-${person.participantId}`} style={[screenStyles.resultsStatusIcon, statusIconStyle]}>
                         {isPayerRow ? (
                           <UserRound color="#1686cc" size={17} fill="#1686cc" />
-                        ) : hasNothingDue || isSettled ? (
-                          <Minus
-                            color={hasNothingDue ? "#fffdfa" : PALETTE.onPrimary}
-                            size={15}
-                            strokeWidth={3}
-                          />
-                        ) : (
-                          <Check color={PALETTE.onPrimary} size={16} strokeWidth={3} />
-                        )}
+                        ) : hasNothingDue ? (
+                          <Minus color="#fffdfa" size={15} strokeWidth={3} />
+                        ) : isSettled ? (
+                          <Check testID="results-paid-check" color={PALETTE.onPrimary} size={16} strokeWidth={3} />
+                        ) : null}
                       </View>
                     </XStack>
                   </XStack>

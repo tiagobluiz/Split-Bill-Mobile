@@ -161,22 +161,28 @@ export function ItemPricingSummary({ item, currency, currencySymbol, locale, onV
   const { fontScale } = useWindowDimensions();
   const total = getItemTotalCents(item);
   const unit = parseMoneyToCents(item.price);
-  const subtotal = unit === null ? null : unit * (item.quantity ?? 1);
+  const quantity = item.quantity ?? 1;
+  const subtotal = unit === null ? null : unit * quantity;
   const totalText = total === null ? "—" : formatMoney(total, currency, locale);
   const valueTooHigh = validateItemPricing(item).some((error) => error.code === "item-amount-too-high");
-  const subtotalText = subtotal === null || !Number.isSafeInteger(subtotal) ? "—" : formatMoney(subtotal, currency, locale);
+  const subtotalAmount = subtotal === null || !Number.isSafeInteger(subtotal) ? null : formatMoney(subtotal, currency, locale);
+  const subtotalText = subtotalAmount && unit !== null && quantity > 1
+    ? `${quantity.toLocaleString(locale)} × ${formatMoney(unit, currency, locale)} = ${subtotalAmount}`
+    : subtotalAmount ?? "—";
   return (
     <View style={styles.summary}>
-      {item.discount ? (
+      {quantity > 1 || item.discount ? (
         <>
           <View style={styles.summaryLine}>
             <NativeText allowFontScaling={false} style={[styles.summaryText, { fontSize: 14 * fontScale }]}>{t("flow.itemDetail.subtotal")}</NativeText>
             <NativeText allowFontScaling={false} style={[styles.summaryRightText, { fontSize: 14 * fontScale }]}>{subtotalText}</NativeText>
           </View>
-          <View style={styles.summaryLine}>
-            <NativeText allowFontScaling={false} style={[styles.summaryText, { fontSize: 14 * fontScale }]}>{t("flow.itemDetail.discount")} ({item.discount.type === "percent" ? `${item.discount.value.trim() || "0"}%` : currencySymbol})</NativeText>
-            <NativeText allowFontScaling={false} style={[styles.discountValue, { fontSize: 14 * fontScale }]}>{total === null || subtotal === null ? "—" : `−${formatMoney(subtotal - total, currency, locale)}`}</NativeText>
-          </View>
+          {item.discount ? (
+            <View style={styles.summaryLine}>
+              <NativeText allowFontScaling={false} style={[styles.summaryText, { fontSize: 14 * fontScale }]}>{t("flow.itemDetail.discount")} ({item.discount.type === "percent" ? `${item.discount.value.trim() || "0"}%` : currencySymbol})</NativeText>
+              <NativeText allowFontScaling={false} style={[styles.discountValue, { fontSize: 14 * fontScale }]}>{total === null || subtotal === null ? "—" : `−${formatMoney(subtotal - total, currency, locale)}`}</NativeText>
+            </View>
+          ) : null}
           <View style={styles.summaryDivider} />
         </>
       ) : null}
