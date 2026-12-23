@@ -2,6 +2,4 @@
 <full-backup-content>
   <exclude domain="sharedpref" path="SecureStore" />
   <exclude domain="sharedpref" path="split-bill-backup-folder" />
-  <exclude domain="database" path="RKStorage" />
-  <exclude domain="database" path="AsyncStorage" />
 </full-backup-content>

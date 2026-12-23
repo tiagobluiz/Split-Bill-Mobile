@@ -324,7 +324,7 @@ export function decodeBackup(bytes: Uint8Array): ParsedBackup {
         ) {
           throw new BackupError("invalid");
         }
-        if (compression === 0 && size !== originalSize)
+        if (compression !== 0 || size !== originalSize)
           throw new BackupError("invalid");
         names.add(name);
         total += originalSize;

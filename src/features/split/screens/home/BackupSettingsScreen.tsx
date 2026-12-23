@@ -788,6 +788,7 @@ export function BackupSettingsScreen({ onClose }: { onClose: () => void }) {
           bottomInset={insets.bottom}
           cancelLabel={t("common.cancel")}
           onDismiss={back}
+          dismissDisabled={busy}
           avoidKeyboard={passphraseRequest !== null}
           onDismissComplete={() => {
             const request = pendingExport.current;

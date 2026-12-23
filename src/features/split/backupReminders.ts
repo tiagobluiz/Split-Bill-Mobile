@@ -1,5 +1,5 @@
 import type { SQLiteDatabase } from "expo-sqlite";
-import { getPermissionsAsync, PermissionStatus } from "expo-notifications";
+import { getAllScheduledNotificationsAsync, getPermissionsAsync, PermissionStatus } from "expo-notifications";
 
 import { createId } from "../../domain";
 import {
@@ -16,6 +16,7 @@ import {
   type ReminderEntry,
 } from "./reminders";
 import { buildRecordRoute } from "./routes";
+import { getReminderDebtorIds } from "./reminderDebtors";
 
 type PortableReminder = Omit<ReminderEntry, "notificationId">;
 type PortableReminders = BackupData["records"][number]["reminders"];
@@ -153,7 +154,9 @@ async function runJob(
   const existing = job.participantId
     ? state.participantDebtReminders[job.participantId]
     : state.splitReminder;
-  if ((job.participantId && !participant) || existing) {
+  const settled = (payload.settlementState as DraftRecord["settlementState"] | undefined)?.settledParticipantIds ?? [];
+  const invalidDebt = job.participantId && (!participant || settled.includes(job.participantId) || !getReminderDebtorIds(values).includes(job.participantId));
+  if (invalidDebt || existing) {
     if (existing?.notificationId !== job.id) await cancelReminder(job.id);
     return true;
   }
@@ -180,6 +183,8 @@ async function runJob(
       : buildRecordRoute(routeRecord),
     scheduledForIso: job.reminder.scheduledForIso,
   });
+  const scheduled = await getAllScheduledNotificationsAsync();
+  if (!scheduled.some((notification) => notification.identifier === notificationId)) return false;
   const entry = { ...job.reminder, notificationId };
   if (job.participantId)
     state.participantDebtReminders[job.participantId] = entry;
@@ -203,10 +208,10 @@ export async function reconcileBackupReminders(
       const job = JSON.parse(payload) as Job;
       try {
         if (await runJob(db, job, language)) {
+          changed ||= job.action === "schedule";
           await db.runAsync("DELETE FROM backup_reminder_jobs WHERE id = ?", [
             id,
           ]);
-          changed ||= job.action === "schedule";
         } else pending = true;
       } catch {
         pending = true;

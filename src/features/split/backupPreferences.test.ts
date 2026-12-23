@@ -46,6 +46,7 @@ test("disables restored device-local settings when the secure installation marke
   expect(await preferences.readBackupPreferences()).toMatchObject({
     schedule: "off",
     retention: 5,
+    lastError: true,
   });
   expect(await preferences.readBackupPassphrase()).toBeNull();
 });

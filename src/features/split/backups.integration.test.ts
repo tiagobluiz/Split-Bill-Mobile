@@ -224,6 +224,7 @@ describe("portable backups with SQLite and persistent files", () => {
   let folderByInstallation: Set<string>;
   let externalFolder: string;
   let folderAccessible: boolean;
+  let scheduledVisible: boolean;
 
   function resolve(...parts: (string | { path: string })[]) {
     const [first, ...rest] = parts;
@@ -320,6 +321,7 @@ describe("portable backups with SQLite and persistent files", () => {
     mkdirSync(externalFolder);
     folderByInstallation = new Set();
     folderAccessible = true;
+    scheduledVisible = true;
     jest.doMock("./backupFolder", () => ({
       backupFolder: {
         choose: async () => {
@@ -372,6 +374,9 @@ describe("portable backups with SQLite and persistent files", () => {
       getPermissionsAsync: native.permission,
       PermissionStatus: { GRANTED: "granted" },
       scheduleNotificationAsync: native.schedule,
+      getAllScheduledNotificationsAsync: async () => !scheduledVisible ? [] : native.schedule.mock.results
+        .filter((result) => result.type === "return")
+        .map((_, index) => ({ identifier: native.schedule.mock.calls[index][0].identifier })),
       cancelScheduledNotificationAsync: jest.fn(),
       setNotificationChannelAsync: jest.fn(),
       AndroidImportance: { DEFAULT: 3 },
@@ -460,6 +465,7 @@ describe("portable backups with SQLite and persistent files", () => {
     expect(file.subarray(0, 4).toString()).toBe("SBKC");
     expect(file.includes(Buffer.from("data.json"))).toBe(false);
     const saved = await unlock(await service.openBackup(exported));
+    expect(saved.photos.size).toBe(1);
     expect(
       saved.data.records.find(({ id }) => id === "meal")?.reminders
         .splitReminder,
@@ -694,16 +700,16 @@ describe("portable backups with SQLite and persistent files", () => {
         zipSync({
           ...entries,
           "manifest.json": strToU8(JSON.stringify({ ...manifest, version: 2 })),
-        }),
+        }, { level: 0 }),
       ),
     ).toThrow("version");
     const originalPhoto = entries["photos/1.png"];
     originalPhoto[originalPhoto.length - 1] ^= 1;
-    expect(() => format.decodeBackup(zipSync(entries))).toThrow("invalid");
+    expect(() => format.decodeBackup(zipSync(entries, { level: 0 }))).toThrow("invalid");
     delete entries["photos/1.png"];
-    expect(() => format.decodeBackup(zipSync(entries))).toThrow("invalid");
+    expect(() => format.decodeBackup(zipSync(entries, { level: 0 }))).toThrow("invalid");
     expect(() =>
-      format.decodeBackup(zipSync({ ...entries, "../escape": png })),
+      format.decodeBackup(zipSync({ ...entries, "../escape": png }, { level: 0 })),
     ).toThrow("invalid");
     const data = fixture();
     data.participantGroups[0].memberPersonIds.push("missing");
@@ -915,6 +921,79 @@ describe("portable backups with SQLite and persistent files", () => {
       ),
     ).toHaveLength(1);
   }, 30000);
+
+  test("does not let an archive from another device postpone this device's backup", async () => {
+    await boot();
+    const preferences = require("./backupPreferences") as typeof import("./backupPreferences");
+    await preferences.saveBackupPassphrase(passphrase);
+    await preferences.updateBackupPreferences({ schedule: "daily" });
+    await service.chooseBackupFolder();
+    const other = "split-bill-manual-4102444800000-another-device.splitbill";
+    writeFileSync(join(externalFolder, other), "unrelated archive");
+    await service.runAutomaticBackup();
+    const history = (await service.listBackups()).entries;
+    expect(history.some((entry) => entry.name === other)).toBe(true);
+    expect(history.some((entry) => entry.kind === "automatic")).toBe(true);
+  }, 30000);
+
+  test("retains other devices' automatic backups when applying this device's limit", async () => {
+    await boot();
+    const preferences = require("./backupPreferences") as typeof import("./backupPreferences");
+    await preferences.saveBackupPassphrase(passphrase);
+    await preferences.updateBackupPreferences({ schedule: "daily", retention: 3 });
+    await service.chooseBackupFolder();
+    const other = "split-bill-automatic-4102444800000-another-device.splitbill";
+    writeFileSync(join(externalFolder, other), "another device's backup");
+    jest.useFakeTimers();
+    try {
+      for (let day = 1; day <= 4; day++) {
+        jest.setSystemTime(new Date(`2030-01-0${day}T10:00:00Z`));
+        await service.runAutomaticBackup();
+      }
+      const history = (await service.listBackups()).entries;
+      expect(history.filter((entry) => entry.kind === "automatic")).toHaveLength(4);
+      expect(history.some((entry) => entry.name === other)).toBe(true);
+    } finally { jest.useRealTimers(); }
+  }, 30000);
+
+  test("discards restored debt reminders for settled participants", async () => {
+    await boot();
+    const data = fixture();
+    data.records[0].reminders.splitReminder = undefined;
+    data.records[0].reminders.participantDebtReminders["local-friend"] = reminder;
+    await service.restoreBackup(format.decodeBackup(encode(data)), passphrase);
+    native.permission.mockResolvedValue({ granted: true });
+    const reminders = require("./backupReminders") as typeof import("./backupReminders");
+    await expect(reminders.reconcileBackupReminders("en")).resolves.toEqual({ pending: false, changed: true });
+    expect(native.schedule).not.toHaveBeenCalled();
+  }, 30000);
+
+  test("keeps restored reminder jobs pending if no native notification was created", async () => {
+    await boot();
+    await service.restoreBackup(format.decodeBackup(encode()), passphrase);
+    native.permission.mockResolvedValue({ granted: true });
+    scheduledVisible = false;
+    const reminders = require("./backupReminders") as typeof import("./backupReminders");
+    await expect(reminders.reconcileBackupReminders("en")).resolves.toEqual({ pending: true, changed: false });
+    scheduledVisible = true;
+    await expect(reminders.reconcileBackupReminders("en")).resolves.toEqual({ pending: false, changed: true });
+  }, 30000);
+
+  test("reports a saved reminder even if removing its job fails", async () => {
+    await boot();
+    await service.restoreBackup(format.decodeBackup(encode()), passphrase);
+    native.permission.mockResolvedValue({ granted: true });
+    const reminders = require("./backupReminders") as typeof import("./backupReminders");
+    failingSql = "DELETE FROM backup_reminder_jobs WHERE id";
+    await expect(reminders.reconcileBackupReminders("en")).resolves.toEqual({ pending: true, changed: true });
+    failingSql = null;
+    await expect(reminders.reconcileBackupReminders("en")).resolves.toEqual({ pending: false, changed: true });
+  }, 30000);
+
+  test("rejects compressed archives before inflating them", () => {
+    const compressed = zipSync({ "manifest.json": strToU8("repeated".repeat(1000)) }, { level: 9 });
+    expect(() => format.decodeBackup(compressed)).toThrow();
+  });
 
   test("rejects an empty passphrase", async () => {
     const encryption =

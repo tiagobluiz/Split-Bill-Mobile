@@ -91,7 +91,7 @@ export function BackupOptionsSection({
       />
       {preferences?.lastError && (
         <Text style={[styles.body, styles.inset, styles.danger]}>
-          {t("settings.backup.autoFailed")}
+          {t(preferences.schedule === "off" ? "settings.backup.autoDisabledAfterTransfer" : "settings.backup.autoFailed")}
         </Text>
       )}
     </SettingsSection>

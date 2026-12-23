@@ -150,7 +150,7 @@ async function savePackage(
         throw new Error("Incomplete backup write");
       await folder.save(name, file.uri, MAX_BACKUP_BYTES);
     });
-    return;
+    return `folder:${name}`;
   }
   const directory = historyDirectory();
   directory.create({ idempotent: true, intermediates: true });
@@ -161,6 +161,7 @@ async function savePackage(
     if (pending.size !== bytes.length)
       throw new Error("Incomplete backup write");
     pending.move(historyFile(name));
+    return `local:${name}`;
   } catch (error) {
     removeFile(pending);
     throw error;
@@ -229,7 +230,13 @@ async function packageSource(
     const resolved = localPhotoUri(uri, directory);
     const previous = paths.get(resolved);
     if (previous) return previous;
-    const bytes = await readPhoto(resolved, MAX_BACKUP_BYTES - photoBytes);
+    const bytes = await readPhoto(resolved, MAX_BACKUP_BYTES);
+    for (const [path, saved] of photos) {
+      if (saved.length === bytes.length && saved.every((value, index) => value === bytes[index])) {
+        paths.set(resolved, path);
+        return path;
+      }
+    }
     photoBytes += bytes.length;
     if (photoBytes > MAX_BACKUP_BYTES) throw new BackupError("tooLarge");
     const extension = photoExtension(bytes);
@@ -287,8 +294,8 @@ async function packageSource(
 }
 
 async function writeBackup(passphrase: string, kind: "manual" | "automatic") {
-  await withNonRetryingDatabaseTransaction(async (db) => {
-    await savePackage(
+  return withNonRetryingDatabaseTransaction(async (db) => {
+    return savePackage(
       await packageSource(
         await readBackupSource(db),
         kind,
@@ -344,10 +351,15 @@ async function cleanAutomaticBackups() {
     const history = await listBackups();
     if (history.folderUnavailable)
       throw new Error("Backup folder is unavailable");
+    const owned = new Set(preferences.automaticNames);
     const obsolete = history.entries
-      .filter((entry) => entry.kind === "automatic")
+      .filter((entry) => entry.kind === "automatic" && owned.has(`${entry.location}:${entry.name}`))
       .slice(preferences.retention);
-    for (const entry of obsolete) await deleteBackup(entry);
+    for (const entry of obsolete) {
+      await deleteBackup(entry);
+      owned.delete(`${entry.location}:${entry.name}`);
+    }
+    await updateBackupPreferences({ automaticNames: [...owned] });
   }
   await updateBackupPreferences({ cleanupPending: false, lastError: false });
 }
@@ -361,23 +373,17 @@ export function runAutomaticBackup() {
       const history = await listBackups();
       if (history.folderUnavailable)
         throw new Error("Backup folder is unavailable");
-      const latest = history.entries.find(
-        (entry) => entry.kind !== "recovery",
-      )?.createdAt;
-      const lastSuccess =
-        [settings.lastSuccess, latest]
-          .filter((value): value is string => Boolean(value))
-          .sort()
-          .at(-1) ?? null;
-      if (!isAutomaticBackupDue(settings.schedule, lastSuccess, Date.now()))
+      if (!isAutomaticBackupDue(settings.schedule, settings.lastSuccess, Date.now()))
         return;
       const passphrase = await readBackupPassphrase();
       if (!passphrase) throw new Error("Backup passphrase is unavailable");
-      await writeBackup(passphrase, "automatic");
+      const name = await writeBackup(passphrase, "automatic");
+      const current = await readBackupPreferences();
       await updateBackupPreferences({
         lastSuccess: new Date().toISOString(),
         lastError: false,
         cleanupPending: true,
+        automaticNames: [...current.automaticNames, name],
       });
       await cleanAutomaticBackups();
     } catch (error) {

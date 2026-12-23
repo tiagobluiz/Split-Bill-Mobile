@@ -93,6 +93,7 @@ import { notifyArchiveChange } from "./archiveChanges";
 import { reconcileStoredReminders } from "./reconcileStoredReminders";
 import { resolveDraftStep } from "./splitFlow";
 import { reconcileBackupReminders } from "./backupReminders";
+import { getReminderDebtorIds } from "./reminderDebtors";
 import type { ParsedBackup } from "./backupFormat";
 
 type ImportMode = "append" | "replace";
@@ -415,25 +416,7 @@ function publishGroupSave(
   }));
 }
 
-function getSettledDebtorIds(values: DraftRecord["values"]) {
-  const settlement = computeSettlement(values);
-  if (!settlement.ok) {
-    return [];
-  }
-
-  const payer = settlement.data.people.find((person) => person.isPayer);
-  if (!payer || payer.netCents === 0) {
-    return [];
-  }
-
-  const targetNetSign = payer.netCents > 0 ? -1 : 1;
-  return settlement.data.people
-    .filter(
-      (person) =>
-        !person.isPayer && Math.sign(person.netCents) === targetNetSign,
-    )
-    .map((person) => person.participantId);
-}
+const getSettledDebtorIds = getReminderDebtorIds;
 
 function createReminderEntry(
   notificationId: string,

@@ -20,6 +20,8 @@ export const backupSettingsEn = {
   "settings.backup.automaticSize": "Automatic · {size}",
   "settings.backup.autoFailed":
     "Automatic backup or cleanup needs attention. Check your backup location and try again.",
+  "settings.backup.autoDisabledAfterTransfer":
+    "Automatic backups are off on this device. Set them up again to continue.",
   "settings.backup.error.settings":
     "Could not save backup settings. Please try again.",
   "settings.backup.error.passphraseSave":
@@ -50,6 +52,8 @@ export const backupSettingsPt = {
   "settings.backup.automaticSize": "Automática · {size}",
   "settings.backup.autoFailed":
     "A cópia automática ou a limpeza precisa de atenção. Verifica a localização das cópias e tenta novamente.",
+  "settings.backup.autoDisabledAfterTransfer":
+    "As cópias automáticas estão desativadas neste dispositivo. Configura-as novamente para continuar.",
   "settings.backup.error.settings":
     "Não foi possível guardar as definições. Tenta novamente.",
   "settings.backup.error.passphraseSave":
