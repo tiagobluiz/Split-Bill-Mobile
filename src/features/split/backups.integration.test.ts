@@ -765,6 +765,157 @@ describe("portable backups with SQLite and persistent files", () => {
     30000,
   );
 
+  test("runs scheduled backups once, retains automatic copies, and preserves manual and recovery backups", async () => {
+    await boot();
+    await service.restoreBackup(format.decodeBackup(encode()), passphrase);
+    const preferences =
+      require("./backupPreferences") as typeof import("./backupPreferences");
+    await preferences.saveBackupPassphrase(passphrase);
+    await preferences.updateBackupPreferences({
+      schedule: "daily",
+      retention: 3,
+    });
+    jest.useFakeTimers();
+    try {
+      jest.setSystemTime(new Date("2030-01-01T10:00:00Z"));
+      await Promise.all([
+        service.runAutomaticBackup(),
+        service.runAutomaticBackup(),
+      ]);
+      expect(
+        (await service.listBackups()).entries.filter(
+          (entry) => entry.kind === "automatic",
+        ),
+      ).toHaveLength(1);
+      for (let day = 2; day <= 4; day++) {
+        jest.setSystemTime(new Date(`2030-01-0${day}T10:00:00Z`));
+        await service.runAutomaticBackup();
+      }
+      let history = (await service.listBackups()).entries;
+      expect(
+        history.filter((entry) => entry.kind === "automatic"),
+      ).toHaveLength(3);
+      expect(history.some((entry) => entry.kind === "recovery")).toBe(true);
+      await service.createBackup(passphrase);
+      jest.setSystemTime(new Date("2030-01-04T22:00:00Z"));
+      await service.runAutomaticBackup();
+      history = (await service.listBackups()).entries;
+      expect(
+        history.filter((entry) => entry.kind === "automatic"),
+      ).toHaveLength(3);
+      expect(history.some((entry) => entry.kind === "manual")).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
+  }, 30000);
+
+  test("applies a lower retention limit only after a new automatic backup succeeds", async () => {
+    await boot();
+    await service.restoreBackup(format.decodeBackup(encode()), passphrase);
+    const preferences =
+      require("./backupPreferences") as typeof import("./backupPreferences");
+    await preferences.saveBackupPassphrase(passphrase);
+    await preferences.updateBackupPreferences({
+      schedule: "daily",
+      retention: 10,
+    });
+    jest.useFakeTimers();
+    try {
+      for (let day = 1; day <= 4; day++) {
+        jest.setSystemTime(new Date(`2030-01-0${day}T10:00:00Z`));
+        await service.runAutomaticBackup();
+      }
+      await preferences.updateBackupPreferences({
+        retention: 3,
+        cleanupPending: false,
+      });
+      await service.runAutomaticBackup();
+      expect(
+        (await service.listBackups()).entries.filter(
+          (entry) => entry.kind === "automatic",
+        ),
+      ).toHaveLength(4);
+      jest.setSystemTime(new Date("2030-01-05T10:00:00Z"));
+      failingFile = "automatic";
+      await expect(service.runAutomaticBackup()).rejects.toThrow("disk full");
+      expect(
+        (await service.listBackups()).entries.filter(
+          (entry) => entry.kind === "automatic",
+        ),
+      ).toHaveLength(4);
+      failingFile = null;
+      await service.runAutomaticBackup();
+      expect(
+        (await service.listBackups()).entries.filter(
+          (entry) => entry.kind === "automatic",
+        ),
+      ).toHaveLength(3);
+    } finally {
+      jest.useRealTimers();
+    }
+  }, 30000);
+
+  test("calculates daily, weekly, and month-end schedules", () => {
+    const january = new Date(2030, 0, 31, 12).toISOString();
+    expect(
+      service.isAutomaticBackupDue(
+        "daily",
+        january,
+        new Date(2030, 1, 1, 11, 59).getTime(),
+      ),
+    ).toBe(false);
+    expect(
+      service.isAutomaticBackupDue(
+        "daily",
+        january,
+        new Date(2030, 1, 1, 12).getTime(),
+      ),
+    ).toBe(true);
+    expect(
+      service.isAutomaticBackupDue(
+        "weekly",
+        january,
+        new Date(2030, 1, 7, 12).getTime(),
+      ),
+    ).toBe(true);
+    expect(
+      service.isAutomaticBackupDue(
+        "monthly",
+        january,
+        new Date(2030, 1, 28, 12).getTime(),
+      ),
+    ).toBe(true);
+    expect(service.isAutomaticBackupDue("monthly", null, Date.now())).toBe(
+      true,
+    );
+  });
+
+  test("keeps a failed automatic backup due when the selected folder is inaccessible", async () => {
+    await boot();
+    await service.restoreBackup(format.decodeBackup(encode()), passphrase);
+    const preferences =
+      require("./backupPreferences") as typeof import("./backupPreferences");
+    await preferences.saveBackupPassphrase(passphrase);
+    await preferences.updateBackupPreferences({ schedule: "weekly" });
+    await service.chooseBackupFolder();
+    folderAccessible = false;
+    await expect(service.runAutomaticBackup()).rejects.toThrow();
+    expect((await preferences.readBackupPreferences()).lastError).toBe(true);
+    expect(
+      (await service.listBackups()).entries.filter(
+        (entry) => entry.kind === "automatic",
+      ),
+    ).toHaveLength(0);
+    folderAccessible = true;
+    await service.runAutomaticBackup();
+    expect((await preferences.readBackupPreferences()).lastError).toBe(false);
+    expect(
+      (await service.listBackups()).entries.filter(
+        (entry) => entry.kind === "automatic",
+      ),
+    ).toHaveLength(1);
+  }, 30000);
+
   test("rejects an empty passphrase", async () => {
     const encryption =
       require("./backupEncryption") as typeof import("./backupEncryption");

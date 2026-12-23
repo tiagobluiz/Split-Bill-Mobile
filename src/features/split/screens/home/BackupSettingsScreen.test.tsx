@@ -8,6 +8,11 @@ import {
 
 import { BackupError, type ParsedBackup } from "../../backupFormat";
 import * as backups from "../../backups";
+import {
+  readBackupPassphrase,
+  readBackupPreferences,
+  saveBackupPassphrase,
+} from "../../backupPreferences";
 import { BackupSettingsScreen } from "./BackupSettingsScreen";
 import { DELETE_UNDO_MS } from "../shared/DeleteUndoBanner";
 
@@ -56,6 +61,58 @@ beforeEach(() => {
   });
 });
 
+it("sets a shared passphrase when enabling automatic backups and reuses it for manual backups", async () => {
+  jest.mocked(backups.createBackup).mockResolvedValue();
+  render(<BackupSettingsScreen onClose={jest.fn()} />);
+  await screen.findByRole("button", {
+    name: "Automatic backups",
+    disabled: false,
+  });
+  press("Automatic backups");
+  await screen.findByRole("button", { name: "Weekly" });
+  press("Weekly");
+  await screen.findByText("Set backup passphrase");
+  enterPassphrase("shared");
+  repeatPassphrase("shared");
+  press("Save passphrase");
+  await waitFor(async () =>
+    expect((await readBackupPreferences()).schedule).toBe("weekly"),
+  );
+  expect(await readBackupPassphrase()).toBe("shared");
+  await screen.findByText("Weekly");
+  press("Create backup");
+  await waitFor(() =>
+    expect(backups.createBackup).toHaveBeenCalledWith("shared"),
+  );
+  expect(screen.queryByText("Protect your backup")).toBeNull();
+});
+
+it("uses the saved passphrase to open backups and asks when it does not match", async () => {
+  await saveBackupPassphrase("current");
+  const unlock = jest
+    .fn()
+    .mockRejectedValueOnce(new BackupError("unlockFailed"))
+    .mockResolvedValue(imported);
+  jest
+    .mocked(backups.pickBackup)
+    .mockResolvedValue({ protection: "encrypted", unlock });
+  mockRestore.mockResolvedValue({ remindersPending: false });
+  render(<BackupSettingsScreen onClose={jest.fn()} />);
+  press("Import backup");
+  await screen.findByText(
+    "Enter the passphrase you used to protect this backup.",
+  );
+  expect(unlock).toHaveBeenCalledWith("current");
+  enterPassphrase("old");
+  press("Unlock backup");
+  await screen.findByText("Restore this backup?");
+  expect(unlock).toHaveBeenCalledWith("old");
+  press("Restore backup");
+  await screen.findByText("Backup restored.");
+  expect(mockRestore).toHaveBeenCalledWith(imported, "current");
+  expect(await readBackupPassphrase()).toBe("current");
+});
+
 it("validates before confirmation, lets the user cancel, and reports a reminder warning separately", async () => {
   const unlock = jest
     .fn()
@@ -89,7 +146,9 @@ it("validates before confirmation, lets the user cancel, and reports a reminder 
   );
   enterPassphrase("incorrect passphrase");
   press("Unlock backup");
-  await screen.findByText(/Incorrect passphrase, or the backup has been altered/);
+  await screen.findByText(
+    /Incorrect passphrase, or the backup has been altered/,
+  );
   expect(mockRestore).not.toHaveBeenCalled();
   enterPassphrase(passphrase);
   press("Unlock backup");
@@ -101,6 +160,7 @@ it("validates before confirmation, lets the user cancel, and reports a reminder 
   expect(mockRestore).not.toHaveBeenCalled();
   press("Cancel");
   expect(mockRestore).not.toHaveBeenCalled();
+  expect(await readBackupPassphrase()).toBeNull();
 
   press("Import backup");
   await screen.findByText(
@@ -112,6 +172,7 @@ it("validates before confirmation, lets the user cancel, and reports a reminder 
   press("Restore backup");
   await screen.findByText(/Backup restored. Some reminders are pending/);
   expect(mockRestore).toHaveBeenCalledWith(imported, passphrase);
+  expect(await readBackupPassphrase()).toBe(passphrase);
 });
 
 it("dismisses an invalid-file popup without leaving an error in backup history", async () => {
@@ -144,14 +205,25 @@ it("reports a damaged backup before requesting a passphrase", async () => {
 it("shows import and restore progress while each operation is pending", async () => {
   let finishImport!: (document: backups.BackupDocument | null) => void;
   jest.mocked(backups.pickBackup).mockReturnValue(
-    new Promise((resolve) => { finishImport = resolve; }),
+    new Promise((resolve) => {
+      finishImport = resolve;
+    }),
   );
   let finishRestore!: (value: { remindersPending: boolean }) => void;
-  mockRestore.mockReturnValue(new Promise((resolve) => { finishRestore = resolve; }));
+  mockRestore.mockReturnValue(
+    new Promise((resolve) => {
+      finishRestore = resolve;
+    }),
+  );
   render(<BackupSettingsScreen onClose={jest.fn()} />);
   press("Import backup");
   expect(screen.getByText("Importing your backup…")).toBeTruthy();
-  await act(async () => finishImport({ protection: "encrypted", unlock: async () => imported }));
+  await act(async () =>
+    finishImport({ protection: "encrypted", unlock: async () => imported }),
+  );
+  await screen.findByText(
+    "Enter the passphrase you used to protect this backup.",
+  );
   enterPassphrase(passphrase);
   press("Unlock backup");
   await screen.findByText("Restore this backup?");
@@ -352,6 +424,13 @@ it("updates the history when a folder is selected and explains lost access", asy
   expect(
     screen.getByRole("button", { name: "Custom folder", selected: true }),
   ).toBeTruthy();
+  expect(screen.getByText("Selected folder")).toBeTruthy();
+  press("Custom folder");
+  expect(backups.chooseBackupFolder).toHaveBeenCalledTimes(1);
+  press("Change folder");
+  await waitFor(() => expect(backups.chooseBackupFolder).toHaveBeenCalledTimes(2));
+  await screen.findByRole("button", { name: "Backup location", disabled: false });
+  press("Backup location");
   press("App storage");
   expect(backups.useLocalBackupStorage).toHaveBeenCalledTimes(1);
   await screen.findByRole("button", {
@@ -360,7 +439,7 @@ it("updates the history when a folder is selected and explains lost access", asy
   });
 });
 
-it("shows that backups in a connected external folder survive uninstalling", async () => {
+it("shows that backups are saved in the selected folder", async () => {
   jest.mocked(backups.listBackups).mockResolvedValue({
     folder: "My backups",
     folderUnavailable: false,
@@ -369,9 +448,46 @@ it("shows that backups in a connected external folder survive uninstalling", asy
   render(<BackupSettingsScreen onClose={jest.fn()} />);
 
   await screen.findByText(
-    "Backups in this folder are preserved after uninstalling the app.",
+    "Your backups are saved in the selected folder.",
   );
   expect(
     screen.queryByText(/Backups will be lost if you uninstall/),
   ).toBeNull();
+});
+
+it("distinguishes backups in app storage from those in the selected folder", async () => {
+  jest.mocked(backups.listBackups).mockResolvedValue({
+    folder: "My backups",
+    folderUnavailable: false,
+    entries: [entry, { ...entry, name: "external", location: "folder" }],
+  });
+  render(<BackupSettingsScreen onClose={jest.fn()} />);
+
+  await screen.findByText("1 kB · My backups");
+  expect(screen.getByText("1 kB · App storage")).toBeTruthy();
+  expect(screen.queryByText(/· Backup folder/)).toBeNull();
+});
+
+it("keeps the selected folder when changing it is canceled", async () => {
+  jest.mocked(backups.listBackups).mockResolvedValue({ folder: "My backups", folderUnavailable: false, entries: [entry] });
+  jest.mocked(backups.chooseBackupFolder).mockResolvedValue(null);
+  render(<BackupSettingsScreen onClose={jest.fn()} />);
+  await screen.findByText("My backups");
+  press("Backup location");
+  press("Change folder");
+  await waitFor(() => expect(backups.chooseBackupFolder).toHaveBeenCalledTimes(1));
+  await screen.findByText("My backups");
+  expect(backups.useLocalBackupStorage).not.toHaveBeenCalled();
+});
+
+it("keeps the previous folder and explains how to choose another when selection fails", async () => {
+  jest.mocked(backups.listBackups).mockResolvedValue({ folder: "My backups", folderUnavailable: false, entries: [entry] });
+  jest.mocked(backups.chooseBackupFolder).mockRejectedValue(new Error("App-owned folder"));
+  render(<BackupSettingsScreen onClose={jest.fn()} />);
+  await screen.findByText("My backups");
+  press("Backup location");
+  press("Change folder");
+  await screen.findByText("Couldn't use this folder. Please choose another one.");
+  expect(screen.getByText("My backups")).toBeTruthy();
+  expect(backups.useLocalBackupStorage).not.toHaveBeenCalled();
 });

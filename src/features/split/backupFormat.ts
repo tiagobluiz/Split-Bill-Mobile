@@ -150,7 +150,7 @@ const header = z.object({
   format: z.literal("split-bill-backup"),
   version: z.number().int(),
   createdAt: time,
-  kind: z.enum(["manual", "recovery"]),
+  kind: z.enum(["manual", "automatic", "recovery"]),
   files: z.array(fileInfo),
 });
 

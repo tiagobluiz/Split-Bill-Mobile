@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+  <cloud-backup>
+    <exclude domain="sharedpref" path="SecureStore" />
+    <exclude domain="sharedpref" path="split-bill-backup-folder" />
+    <exclude domain="database" path="RKStorage" />
+    <exclude domain="database" path="AsyncStorage" />
+  </cloud-backup>
+  <device-transfer>
+    <exclude domain="sharedpref" path="SecureStore" />
+    <exclude domain="sharedpref" path="split-bill-backup-folder" />
+    <exclude domain="database" path="RKStorage" />
+    <exclude domain="database" path="AsyncStorage" />
+  </device-transfer>
+</data-extraction-rules>

@@ -18,6 +18,7 @@ export type BottomAction = {
   tone?: "default" | "danger";
   selected?: boolean;
   disabled?: boolean;
+  content?: ReactNode;
 };
 
 export function BottomActionSheet({ visible, title, description, cancelLabel, bottomInset, options, onDismiss, onDismissComplete, selectionMode = false, confirmationContent, avoidKeyboard = false }: {
@@ -56,7 +57,9 @@ export function BottomActionSheet({ visible, title, description, cancelLabel, bo
   if (confirmationContent) {
     return (
       <BottomSheetFrame visible={visible} title={title} bottomInset={bottomInset} onDismiss={onDismiss}
-        onDismissComplete={completeDismissal} swipeToDismiss avoidKeyboard={avoidKeyboard} cardStyle={{ paddingHorizontal: 22, flexShrink: 1 }}>
+        onDismissComplete={completeDismissal} swipeToDismiss avoidKeyboard={avoidKeyboard}
+        overlayStyle={{ paddingHorizontal: 0 }}
+        cardStyle={{ maxWidth: undefined, borderBottomLeftRadius: 0, borderBottomRightRadius: 0, paddingHorizontal: 22, flexShrink: 1 }}>
         <ScrollView style={{ maxHeight: windowHeight * 0.72 }} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
           {confirmationContent}
         </ScrollView>
@@ -83,6 +86,7 @@ export function BottomActionSheet({ visible, title, description, cancelLabel, bo
                 </View>
                 {selectionMode ? <View style={{ width: 28, height: 28, borderRadius: 14, borderWidth: option.selected ? 0 : 1.5, borderColor: PALETTE.onSurfaceVariant, backgroundColor: option.selected ? PALETTE.primary : "transparent", alignItems: "center", justifyContent: "center" }}>{option.selected ? <Check size={17} color={PALETTE.onPrimary} strokeWidth={3} /> : null}</View> : null}
               </Pressable>
+              {option.content}
             </View>;
 
           })}

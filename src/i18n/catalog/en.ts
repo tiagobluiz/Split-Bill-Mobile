@@ -1,6 +1,8 @@
+import { backupSettingsEn } from "./backupSettingsCopy";
 import type { TranslationMap } from "./types";
 
 const enPlain = {
+  ...backupSettingsEn,
   "splitDetails.date": "Split date",
   "splitDetails.invoice": "Invoice photo (optional)",
   "splitDetails.choosePhoto": "Choose invoice photo",
@@ -182,16 +184,16 @@ const enPlain = {
   "settings.backup.storageSection": "Storage",
   "settings.backup.location": "Backup location",
   "settings.backup.locationDescription": "Choose where Split Bill stores your backups.",
-  "settings.backup.localWarning": "Backups will be lost if you uninstall the app. Choose an external folder to keep them.",
-  "settings.backup.folderPreserved": "Backups in this folder are preserved after uninstalling the app.",
+  "settings.backup.localWarning": "Backups will be lost if you uninstall the app. Choose a folder to keep them outside Split Bill.",
+  "settings.backup.folderPreserved": "Your backups are saved in the selected folder.",
   "settings.backup.appStorageDescription": "Backups are deleted when you uninstall Split Bill.",
   "settings.backup.customFolder": "Custom folder",
-  "settings.backup.customFolderDescription": "Keep your backups even after uninstalling the app.",
+  "settings.backup.customFolderDescription": "Save backups in a folder outside Split Bill.",
   "settings.backup.importSection": "Import",
   "settings.backup.importDescription": "Restore from a backup file",
   "settings.backup.emptyDescription": "Create a backup to protect your data.",
   "settings.backup.description":
-    "Choose a folder outside Split Bill to keep backups after uninstalling. Select the same folder after reinstalling to see those backups again.",
+    "Choose a folder for your backups. After reinstalling, select the same folder to see them again.",
   "settings.backup.chooseFolder": "Choose backup folder",
   "settings.backup.selectedFolder": "Saving to {name}",
   "settings.backup.localStorage": "Inside Split Bill",
@@ -199,7 +201,7 @@ const enPlain = {
   "settings.backup.inFolder": "Backup folder",
   "settings.backup.inApp": "App storage",
   "settings.backup.unknownSize": "Size unavailable",
-  "settings.backup.error.folder": "Could not set the backup folder. Try choosing a writable folder in Documents or Files.",
+  "settings.backup.error.folder": "Couldn't use this folder. Please choose another one.",
   "settings.backup.error.folderUnavailable": "The backup folder is unavailable. Choose it again to reconnect or switch to app storage.",
   "settings.backup.create": "Create backup",
   "settings.backup.import": "Import backup",
@@ -221,7 +223,7 @@ const enPlain = {
   "settings.backup.passphrase.repeat": "Repeat passphrase",
   "settings.backup.passphrase.mismatch": "The passphrases must match.",
   "settings.backup.passphrase.create.title": "Protect your backup",
-  "settings.backup.passphrase.create.description": "Choose a passphrase to use when restoring or importing this backup.",
+  "settings.backup.passphrase.create.description": "Choose a passphrase for your backups. Use it when restoring or importing them.",
   "settings.backup.passphrase.create.submit": "Create encrypted backup",
   "settings.backup.passphrase.unlock.title": "Unlock backup",
   "settings.backup.passphrase.unlock.description": "Enter the passphrase you used to protect this backup.",

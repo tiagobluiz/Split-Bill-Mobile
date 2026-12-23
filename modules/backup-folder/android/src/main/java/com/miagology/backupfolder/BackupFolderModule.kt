@@ -17,7 +17,7 @@ import java.io.OutputStream
 import javax.crypto.Cipher
 
 private const val ACCESS = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-private val archiveName = Regex("split-bill-(manual|recovery)-[0-9]{13}-[A-Za-z0-9-]+\\.splitbill")
+private val archiveName = Regex("split-bill-(manual|automatic|recovery)-[0-9]{13}-[A-Za-z0-9-]+\\.splitbill")
 
 private class FolderPicker : AppContextActivityResultContract<String, Uri?> {
   override fun createIntent(context: Context, input: String): Intent =
@@ -57,6 +57,7 @@ class BackupFolderModule : Module() {
     AsyncFunction("choose") Coroutine { ->
       val previous = selected()
       val uri = picker.launch(previous?.toString() ?: "") ?: return@Coroutine null
+      require(!isAppOwnedFolder(uri)) { "Choose a folder outside Split Bill's app storage" }
       val existingGrant = resolver.persistedUriPermissions.any { it.uri == uri }
       resolver.takePersistableUriPermission(uri, ACCESS)
       val name = try {
@@ -126,8 +127,18 @@ class BackupFolderModule : Module() {
 
   private fun requireFolder(): Uri {
     val uri = checkNotNull(selected())
+    check(!isAppOwnedFolder(uri))
     check(resolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission && it.isWritePermission })
     return uri
+  }
+
+  private fun isAppOwnedFolder(uri: Uri): Boolean {
+    val authority = uri.authority ?: return false
+    val provider = context.packageManager.resolveContentProvider(authority, 0)
+    if (provider?.packageName == context.packageName) return true
+    if (authority != "com.android.externalstorage.documents") return false
+    val id = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull() ?: return false
+    return isOwnedExternalStorageDocument(id, context.packageName)
   }
 
   private fun release(uri: Uri) {

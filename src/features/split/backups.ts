@@ -11,6 +11,11 @@ import { withNonRetryingDatabaseTransaction } from "../../storage/database";
 import { readAppSettings } from "../../storage/settings";
 import { backupFolder } from "./backupFolder";
 import {
+  readBackupPassphrase,
+  readBackupPreferences,
+  updateBackupPreferences,
+} from "./backupPreferences";
+import {
   validateEncryptedBackup,
   decryptBackup,
   encryptBackup,
@@ -33,7 +38,7 @@ import {
 } from "./backupReminders";
 
 const backupName =
-  /^split-bill-(manual|recovery)-(\d{13})-[A-Za-z0-9-]+\.splitbill$/;
+  /^split-bill-(manual|automatic|recovery)-(\d{13})-[A-Za-z0-9-]+\.splitbill$/;
 const ownedPhotoPath =
   /\/(invoice-photos|person-photos|group-photos)\/([A-Za-z0-9][A-Za-z0-9._-]*)$/;
 type PhotoDirectory = "invoice-photos" | "person-photos" | "group-photos";
@@ -77,7 +82,7 @@ function backupEntry(
       name,
       size,
       location,
-      kind: match[1] === "recovery" ? "recovery" : "manual",
+      kind: match[1] as BackupKind,
       createdAt: new Date(Number(match[2])).toISOString(),
     },
   ];
@@ -106,12 +111,16 @@ export async function listBackups() {
 }
 
 export async function chooseBackupFolder() {
-  if (!backupFolder) throw new Error("Folder picker is unavailable");
-  return backupFolder.choose();
+  return serializeBackup(async () => {
+    if (!backupFolder) throw new Error("Folder picker is unavailable");
+    return backupFolder.choose();
+  });
 }
 
 export async function useLocalBackupStorage() {
-  await backupFolder?.clear();
+  await serializeBackup(async () => {
+    await backupFolder?.clear();
+  });
 }
 
 function removeFile(file: File) {
@@ -277,16 +286,104 @@ async function packageSource(
   };
 }
 
-export async function createBackup(passphrase: string) {
+async function writeBackup(passphrase: string, kind: "manual" | "automatic") {
   await withNonRetryingDatabaseTransaction(async (db) => {
     await savePackage(
       await packageSource(
         await readBackupSource(db),
-        "manual",
+        kind,
         await readPendingBackupReminders(db),
       ),
       passphrase,
     );
+  });
+}
+
+let backupQueue: Promise<unknown> = Promise.resolve();
+function serializeBackup<T>(operation: () => Promise<T>): Promise<T> {
+  const pending = backupQueue.catch(() => undefined).then(operation);
+  backupQueue = pending.catch(() => undefined);
+  return pending;
+}
+
+export function createBackup(passphrase: string) {
+  return serializeBackup(async () => {
+    await writeBackup(passphrase, "manual");
+    await updateBackupPreferences({
+      lastSuccess: new Date().toISOString(),
+      lastError: false,
+    });
+  });
+}
+
+export function isAutomaticBackupDue(
+  schedule: "daily" | "weekly" | "monthly",
+  lastSuccess: string | null,
+  now: number,
+) {
+  if (!lastSuccess) return true;
+  const due = new Date(lastSuccess);
+  if (schedule === "monthly") {
+    const day = due.getDate();
+    due.setDate(1);
+    due.setMonth(due.getMonth() + 1);
+    const lastDay = new Date(
+      due.getFullYear(),
+      due.getMonth() + 1,
+      0,
+    ).getDate();
+    due.setDate(Math.min(day, lastDay));
+  } else due.setDate(due.getDate() + (schedule === "daily" ? 1 : 7));
+  return now >= due.getTime();
+}
+
+async function cleanAutomaticBackups() {
+  const preferences = await readBackupPreferences();
+  if (!preferences.cleanupPending) return;
+  if (preferences.retention !== "unlimited") {
+    const history = await listBackups();
+    if (history.folderUnavailable)
+      throw new Error("Backup folder is unavailable");
+    const obsolete = history.entries
+      .filter((entry) => entry.kind === "automatic")
+      .slice(preferences.retention);
+    for (const entry of obsolete) await deleteBackup(entry);
+  }
+  await updateBackupPreferences({ cleanupPending: false, lastError: false });
+}
+
+export function runAutomaticBackup() {
+  return serializeBackup(async () => {
+    const settings = await readBackupPreferences();
+    if (settings.schedule === "off") return;
+    try {
+      await cleanAutomaticBackups();
+      const history = await listBackups();
+      if (history.folderUnavailable)
+        throw new Error("Backup folder is unavailable");
+      const latest = history.entries.find(
+        (entry) => entry.kind !== "recovery",
+      )?.createdAt;
+      const lastSuccess =
+        [settings.lastSuccess, latest]
+          .filter((value): value is string => Boolean(value))
+          .sort()
+          .at(-1) ?? null;
+      if (!isAutomaticBackupDue(settings.schedule, lastSuccess, Date.now()))
+        return;
+      const passphrase = await readBackupPassphrase();
+      if (!passphrase) throw new Error("Backup passphrase is unavailable");
+      await writeBackup(passphrase, "automatic");
+      await updateBackupPreferences({
+        lastSuccess: new Date().toISOString(),
+        lastError: false,
+        cleanupPending: true,
+      });
+      await cleanAutomaticBackups();
+    } catch (error) {
+      await updateBackupPreferences({ lastError: true }).catch(() => undefined);
+      throw error;
+    }
   });
 }
 

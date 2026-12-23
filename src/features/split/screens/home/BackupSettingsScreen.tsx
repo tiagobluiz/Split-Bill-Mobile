@@ -11,7 +11,6 @@ import {
 import {
   Archive,
   ChevronLeft,
-  ChevronRight,
   FileUp,
   Folder,
   Plus,
@@ -43,14 +42,26 @@ import {
 } from "../../backups";
 import { useSplitStore } from "../../store";
 import {
+  readBackupPreferences,
+  updateBackupPreferences,
+  readBackupPassphrase,
+  saveBackupPassphrase,
+  subscribeBackupPreferences,
+  type BackupPreferences,
+  type BackupSchedule,
+  type BackupRetention,
+} from "../../backupPreferences";
+import {
   BottomActionSheet,
   type BottomAction,
 } from "../shared/BottomActionSheet";
 import type { ReactNode } from "react";
 import { screenStyles } from "../shared/styles";
-import { SettingsSection, settingsRowStyle } from "./SettingsSection";
+import { SettingsSection } from "./SettingsSection";
+import { BackupRow, BackupOptionsSection } from "./BackupOptionsSection";
 import { BackupConfirmation } from "./BackupConfirmation";
 import { BackupPassphraseForm } from "./BackupPassphraseForm";
+import { SelectedBackupFolder } from "./SelectedBackupFolder";
 import { SplitNoticeModal } from "../shared/modals";
 import { DELETE_UNDO_MS, DeleteUndoBanner } from "../shared/DeleteUndoBanner";
 
@@ -60,11 +71,34 @@ type Confirmation =
 
 type PassphraseRequest =
   | { mode: "create" }
+  | { mode: "settings"; schedule?: BackupSchedule }
   | { mode: "unlock"; unlock: (passphrase: string) => Promise<ParsedBackup> }
   | { mode: "recovery"; backup: ParsedBackup }
   | { mode: "export"; entry: BackupEntry };
 
 const backupKey = ({ location, name }: BackupEntry) => `${location}:${name}`;
+
+function selectCustomFolder(folder: string | null | undefined, changeFolder: () => void) {
+  if (!folder) changeFolder();
+}
+
+function selectedFolderContent(folder: string | null | undefined, changeFolder: () => void) {
+  return folder ? <SelectedBackupFolder name={folder} onChange={changeFolder} /> : undefined;
+}
+
+function getSheetOptions(
+  menu: "schedule" | "retention" | null,
+  selected: BackupEntry | null,
+  entryActions: (entry: BackupEntry) => BottomAction[],
+  schedule: BottomAction[],
+  retention: BottomAction[],
+  storage: BottomAction[],
+) {
+  if (selected) return entryActions(selected);
+  if (menu === "schedule") return schedule;
+  if (menu === "retention") return retention;
+  return storage;
+}
 
 function BackupButton({
   label,
@@ -97,40 +131,6 @@ function BackupButton({
       >
         {label}
       </Text>
-    </Pressable>
-  );
-}
-
-function BackupRow({
-  icon: Icon,
-  title,
-  detail,
-  onPress,
-  disabled,
-  divider,
-}: {
-  icon: typeof Folder;
-  title: string;
-  detail: string;
-  onPress: () => void;
-  disabled: boolean;
-  divider?: boolean;
-}) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={title}
-      accessibilityHint={detail}
-      onPress={onPress}
-      disabled={disabled}
-      style={[settingsRowStyle, divider && styles.divider]}
-    >
-      <Icon size={22} color={PALETTE.primary} />
-      <View style={styles.rowCopy}>
-        <Text style={styles.rowTitle}>{title}</Text>
-        <Text style={styles.rowDetail}>{detail}</Text>
-      </View>
-      <ChevronRight size={18} color={PALETTE.onSurfaceVariant} />
     </Pressable>
   );
 }
@@ -170,7 +170,9 @@ export function BackupSettingsScreen({ onClose }: { onClose: () => void }) {
   > | null>(null);
   const historyRequest = useRef(0);
   const [busy, setBusy] = useState(false);
-  const [progress, setProgress] = useState<TranslationKey>("settings.backup.working");
+  const [progress, setProgress] = useState<TranslationKey>(
+    "settings.backup.working",
+  );
   const locked = useRef(false);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const pendingExport = useRef<{
@@ -183,6 +185,12 @@ export function BackupSettingsScreen({ onClose }: { onClose: () => void }) {
     null,
   );
   const [storageOpen, setStorageOpen] = useState(false);
+  const [settingsMenu, setSettingsMenu] = useState<
+    "schedule" | "retention" | null
+  >(null);
+  const [preferences, setPreferences] = useState<BackupPreferences | null>(
+    null,
+  );
   const [selectedEntry, setSelectedEntry] = useState<BackupEntry | null>(null);
   const [notice, setNotice] = useState<TranslationKey | null>(null);
   const [importError, setImportError] = useState<TranslationKey | null>(null);
@@ -228,7 +236,21 @@ export function BackupSettingsScreen({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     mounted.current = true;
     void refreshHistory();
+    const refreshPreferences = () => {
+      void readBackupPreferences()
+        .then(setPreferences)
+        .catch(() => {
+          setFailed(true);
+          setNotice("settings.backup.error.settings");
+        });
+    };
+    refreshPreferences();
+    const unsubscribe = subscribeBackupPreferences(() => {
+      refreshPreferences();
+      void refreshHistory();
+    });
     return () => {
+      unsubscribe();
       mounted.current = false;
       historyRequest.current += 1;
       void commitPendingDelete();
@@ -325,6 +347,7 @@ export function BackupSettingsScreen({ onClose }: { onClose: () => void }) {
     else if (confirmation) setConfirmation(null);
     else if (selectedEntry) setSelectedEntry(null);
     else if (storageOpen) setStorageOpen(false);
+    else if (settingsMenu) setSettingsMenu(null);
     else onClose();
   }
 
@@ -333,12 +356,59 @@ export function BackupSettingsScreen({ onClose }: { onClose: () => void }) {
     setPassphraseRequest(request);
   }
 
-  function prepareRestore(document: BackupDocument) {
+  async function prepareRestore(document: BackupDocument) {
+    const stored = await readBackupPassphrase().catch(() => null);
+    if (stored) {
+      if (document.protection === "legacy") {
+        setConfirmation({
+          action: "restore",
+          backup: document.backup,
+          passphrase: stored,
+        });
+        return;
+      }
+      try {
+        const backup = await document.unlock(stored);
+        setConfirmation({ action: "restore", backup, passphrase: stored });
+        return;
+      } catch (error) {
+        if (!(error instanceof BackupError) || error.code !== "unlockFailed")
+          throw error;
+      }
+    }
     requestPassphrase(
       document.protection === "encrypted"
         ? { mode: "unlock", unlock: document.unlock }
         : { mode: "recovery", backup: document.backup },
     );
+  }
+
+  function createWithSavedPassphrase() {
+    void run(
+      async () => {
+        const passphrase = await readBackupPassphrase();
+        if (!passphrase) {
+          requestPassphrase({ mode: "create" });
+          return;
+        }
+        await createBackup(passphrase);
+        setNotice("settings.backup.created");
+      },
+      "settings.backup.error.create",
+      undefined,
+      "settings.backup.creating",
+    );
+  }
+
+  function chooseSchedule(schedule: BackupSchedule) {
+    setSettingsMenu(null);
+    void run(async () => {
+      if (schedule !== "off" && !(await readBackupPassphrase())) {
+        requestPassphrase({ mode: "settings", schedule });
+        return;
+      }
+      await updateBackupPreferences({ schedule, lastError: false });
+    }, "settings.backup.error.settings");
   }
 
   function closeForExport(entry: BackupEntry, passphrase?: string) {
@@ -358,8 +428,16 @@ export function BackupSettingsScreen({ onClose }: { onClose: () => void }) {
     void run(
       async () => {
         if (passphraseRequest.mode === "create") {
+          await saveBackupPassphrase(passphrase);
           await createBackup(passphrase);
           setNotice("settings.backup.created");
+        } else if (passphraseRequest.mode === "settings") {
+          await saveBackupPassphrase(passphrase);
+          if (passphraseRequest.schedule)
+            await updateBackupPreferences({
+              schedule: passphraseRequest.schedule,
+              lastError: false,
+            });
         } else {
           const backup =
             passphraseRequest.mode === "unlock"
@@ -385,12 +463,13 @@ export function BackupSettingsScreen({ onClose }: { onClose: () => void }) {
     const detail =
       entry.kind === "recovery"
         ? t("settings.backup.recoverySize", { size: formattedSize })
-        : formattedSize;
-    const location = t(
+        : entry.kind === "automatic"
+          ? t("settings.backup.automaticSize", { size: formattedSize })
+          : formattedSize;
+    const location =
       entry.location === "folder"
-        ? "settings.backup.inFolder"
-        : "settings.backup.inApp",
-    );
+        ? (history?.folder ?? t("settings.backup.inFolder"))
+        : t("settings.backup.inApp");
     return `${detail} · ${location}`;
   }
 
@@ -401,13 +480,18 @@ export function BackupSettingsScreen({ onClose }: { onClose: () => void }) {
         disabled: busy,
         icon: <RotateCcw size={22} color={PALETTE.primary} />,
         onPress: () => {
-          void run(async () => {
-            try {
-              prepareRestore(await openBackup(entry));
-            } finally {
-              setSelectedEntry(null);
-            }
-          }, "settings.backup.error.open", undefined, "settings.backup.opening");
+          void run(
+            async () => {
+              try {
+                await prepareRestore(await openBackup(entry));
+              } finally {
+                setSelectedEntry(null);
+              }
+            },
+            "settings.backup.error.open",
+            undefined,
+            "settings.backup.opening",
+          );
         },
       },
       {
@@ -429,6 +513,12 @@ export function BackupSettingsScreen({ onClose }: { onClose: () => void }) {
     ];
   }
 
+  const changeFolder = () => {
+    setStorageOpen(false);
+    void run(async () => {
+      await chooseBackupFolder();
+    }, "settings.backup.error.folder");
+  };
   const storageActions: BottomAction[] = [
     {
       label: t("settings.backup.inApp"),
@@ -446,14 +536,36 @@ export function BackupSettingsScreen({ onClose }: { onClose: () => void }) {
       description: t("settings.backup.customFolderDescription"),
       icon: <Folder size={22} color={PALETTE.primary} />,
       selected: Boolean(history?.folder),
-      onPress: () => {
-        setStorageOpen(false);
-        void run(async () => {
-          await chooseBackupFolder();
-        }, "settings.backup.error.folder");
-      },
+      onPress: () => selectCustomFolder(history?.folder, changeFolder),
+      content: selectedFolderContent(history?.folder, changeFolder),
     },
   ];
+
+  const scheduleActions: BottomAction[] = (
+    ["off", "daily", "weekly", "monthly"] as const
+  ).map((schedule) => ({
+    label: t(`settings.backup.schedule.${schedule}`),
+    selected: preferences?.schedule === schedule,
+    onPress: () => chooseSchedule(schedule),
+  }));
+  const retentionActions: BottomAction[] = (
+    [3, 5, 10, "unlimited"] as const
+  ).map((retention) => ({
+    label:
+      retention === "unlimited"
+        ? t("settings.backup.unlimited")
+        : t("settings.backup.retentionCount", { count: retention }),
+    selected: preferences?.retention === retention,
+    onPress: () => {
+      setSettingsMenu(null);
+      void run(async () => {
+        await updateBackupPreferences({
+          retention: retention as BackupRetention,
+          cleanupPending: false,
+        });
+      }, "settings.backup.error.settings");
+    },
+  }));
 
   function confirmBackupAction() {
     if (!confirmation || locked.current || pendingExport.current) return;
@@ -461,17 +573,37 @@ export function BackupSettingsScreen({ onClose }: { onClose: () => void }) {
       closeForExport(confirmation.entry);
       return;
     }
-    void run(async () => {
-      const { remindersPending } = await restore(
-        confirmation.backup,
-        confirmation.passphrase,
-      );
-      setNotice(
-        remindersPending
-          ? "settings.backup.restoredWithReminderWarning"
-          : "settings.backup.restored",
-      );
-    }, "settings.backup.error.restore", undefined, "settings.backup.restoring");
+    void run(
+      async () => {
+        const currentPassphrase = await readBackupPassphrase().catch(
+          () => null,
+        );
+        const { remindersPending } = await restore(
+          confirmation.backup,
+          currentPassphrase ?? confirmation.passphrase,
+        );
+        try {
+          if (!(await readBackupPassphrase()))
+            await saveBackupPassphrase(confirmation.passphrase);
+        } catch {
+          setFailed(true);
+          setNotice(
+            remindersPending
+              ? "settings.backup.error.passphraseSaveAndReminders"
+              : "settings.backup.error.passphraseSave",
+          );
+          return;
+        }
+        setNotice(
+          remindersPending
+            ? "settings.backup.restoredWithReminderWarning"
+            : "settings.backup.restored",
+        );
+      },
+      "settings.backup.error.restore",
+      undefined,
+      "settings.backup.restoring",
+    );
   }
 
   return (
@@ -517,6 +649,14 @@ export function BackupSettingsScreen({ onClose }: { onClose: () => void }) {
             )}
           </SettingsSection>
 
+          <BackupOptionsSection
+            preferences={preferences}
+            busy={busy}
+            onSchedule={() => setSettingsMenu("schedule")}
+            onRetention={() => setSettingsMenu("retention")}
+            onPassphrase={() => requestPassphrase({ mode: "settings" })}
+          />
+
           <SettingsSection title={t("settings.backup.importSection")}>
             <BackupRow
               icon={FileUp}
@@ -527,7 +667,7 @@ export function BackupSettingsScreen({ onClose }: { onClose: () => void }) {
                 void run(
                   async () => {
                     const document = await pickBackup();
-                    if (document) prepareRestore(document);
+                    if (document) await prepareRestore(document);
                   },
                   "settings.backup.error.open",
                   setImportError,
@@ -544,9 +684,7 @@ export function BackupSettingsScreen({ onClose }: { onClose: () => void }) {
                 style={[styles.inset, styles.busy]}
               >
                 <ActivityIndicator color={PALETTE.primary} />
-                <Text style={styles.body}>
-                  {t(progress)}
-                </Text>
+                <Text style={styles.body}>{t(progress)}</Text>
               </View>
             )}
             {notice && (
@@ -610,7 +748,7 @@ export function BackupSettingsScreen({ onClose }: { onClose: () => void }) {
                 variant="primary"
                 disabled={busy}
                 icon={<Plus size={18} color={PALETTE.onPrimary} />}
-                onPress={() => requestPassphrase({ mode: "create" })}
+                onPress={createWithSavedPassphrase}
               />
             </View>
           </SettingsSection>
@@ -629,6 +767,7 @@ export function BackupSettingsScreen({ onClose }: { onClose: () => void }) {
         <BottomActionSheet
           visible={
             storageOpen ||
+            settingsMenu !== null ||
             selectedEntry !== null ||
             confirmation !== null ||
             passphraseRequest !== null
@@ -640,7 +779,11 @@ export function BackupSettingsScreen({ onClose }: { onClose: () => void }) {
                 ? t(`settings.backup.confirm.${confirmation.action}`)
                 : selectedEntry
                   ? date(selectedEntry.createdAt)
-                  : t("settings.backup.location")
+                  : settingsMenu === "schedule"
+                    ? t("settings.backup.schedule")
+                    : settingsMenu === "retention"
+                      ? t("settings.backup.retention")
+                      : t("settings.backup.location")
           }
           bottomInset={insets.bottom}
           cancelLabel={t("common.cancel")}
@@ -650,24 +793,42 @@ export function BackupSettingsScreen({ onClose }: { onClose: () => void }) {
             const request = pendingExport.current;
             if (!request) return;
             pendingExport.current = null;
-            void run(async () => {
-              try {
-                await exportBackup(request.entry, request.passphrase);
-              } catch (error) {
-                if (
-                  error instanceof BackupError &&
-                  error.code === "passphraseRequired"
-                ) {
-                  requestPassphrase({ mode: "export", entry: request.entry });
-                } else throw error;
-              }
-            }, "settings.backup.error.export", undefined, "settings.backup.exporting");
+            void run(
+              async () => {
+                try {
+                  await exportBackup(request.entry, request.passphrase);
+                } catch (error) {
+                  if (
+                    error instanceof BackupError &&
+                    error.code === "passphraseRequired"
+                  ) {
+                    const saved = await readBackupPassphrase();
+                    if (saved) await exportBackup(request.entry, saved);
+                    else
+                      requestPassphrase({
+                        mode: "export",
+                        entry: request.entry,
+                      });
+                  } else throw error;
+                }
+              },
+              "settings.backup.error.export",
+              undefined,
+              "settings.backup.exporting",
+            );
           }}
-          selectionMode={storageOpen}
+          selectionMode={storageOpen || settingsMenu !== null}
           description={
             storageOpen ? t("settings.backup.locationDescription") : undefined
           }
-          options={selectedEntry ? entryActions(selectedEntry) : storageActions}
+          options={getSheetOptions(
+            settingsMenu,
+            selectedEntry,
+            entryActions,
+            scheduleActions,
+            retentionActions,
+            storageActions,
+          )}
           confirmationContent={
             passphraseRequest ? (
               <BackupPassphraseForm
@@ -727,18 +888,12 @@ const styles = StyleSheet.create({
     fontFamily: FONTS.bodyBold,
     fontSize: 15,
   },
-  rowDetail: {
-    color: PALETTE.onSurfaceVariant,
-    fontFamily: FONTS.body,
-    fontSize: 13,
-  },
   body: {
     color: PALETTE.onSurfaceVariant,
     fontFamily: FONTS.body,
     fontSize: 15,
     lineHeight: 22,
   },
-  rowCopy: { flex: 1, gap: 2 },
   inset: { paddingHorizontal: 16, paddingVertical: 12 },
   panel: { gap: 12 },
   divider: {

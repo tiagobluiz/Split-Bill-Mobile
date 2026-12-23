@@ -93,6 +93,7 @@ public final class BackupFolderModule: Module {
   private func remember(_ url: URL) throws -> String {
     guard url.startAccessingSecurityScopedResource() else { throw FolderError.unavailable }
     defer { url.stopAccessingSecurityScopedResource() }
+    guard !isAppOwnedFolder(url) else { throw FolderError.unavailable }
     let name = url.lastPathComponent
     guard try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else { throw FolderError.unavailable }
     let bookmark = try url.bookmarkData(options: [.minimalBookmark], includingResourceValuesForKeys: nil, relativeTo: nil)
@@ -106,11 +107,20 @@ public final class BackupFolderModule: Module {
     let url = try URL(resolvingBookmarkData: bookmark, options: [], relativeTo: nil, bookmarkDataIsStale: &stale)
     guard url.startAccessingSecurityScopedResource() else { throw FolderError.unavailable }
     defer { url.stopAccessingSecurityScopedResource() }
+    guard !isAppOwnedFolder(url) else { throw FolderError.unavailable }
     if stale {
       let replacement = try url.bookmarkData(options: [.minimalBookmark], includingResourceValuesForKeys: nil, relativeTo: nil)
       UserDefaults.standard.set(["name": url.lastPathComponent, "bookmark": replacement], forKey: storageKey)
     }
     return try operation(url)
+  }
+
+  private func isAppOwnedFolder(_ url: URL) -> Bool {
+    guard url.isFileURL else { return false }
+    let path = url.resolvingSymlinksInPath().standardizedFileURL.path
+    let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+      .resolvingSymlinksInPath().standardizedFileURL.path
+    return path == home || path.hasPrefix(home + "/")
   }
 
   private func withArchive<T>(_ name: String, writing: Bool, options: NSFileCoordinator.WritingOptions = [], operation: (URL) throws -> T) throws -> T {
@@ -176,7 +186,7 @@ public final class BackupFolderModule: Module {
   }
 
   private func isArchiveName(_ name: String) -> Bool {
-    name.range(of: #"\Asplit-bill-(manual|recovery)-[0-9]{13}-[A-Za-z0-9-]+\.splitbill\z"#, options: .regularExpression) != nil
+    name.range(of: #"\Asplit-bill-(manual|automatic|recovery)-[0-9]{13}-[A-Za-z0-9-]+\.splitbill\z"#, options: .regularExpression) != nil
   }
 }
 

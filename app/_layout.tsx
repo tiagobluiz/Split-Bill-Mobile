@@ -1,6 +1,6 @@
 import "react-native-gesture-handler";
 import { useEffect, useRef, useState } from "react";
-import { AppState, Pressable, Text, View } from "react-native";
+import { AppState, Platform, Pressable, Text, View } from "react-native";
 import { Stack, router } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import * as SplashScreen from "expo-splash-screen";
@@ -111,6 +111,7 @@ export default function RootLayout() {
   useNotificationObserver(restoringBackup, reconcileReminders);
   const bootstrap = useSplitStore((state) => state.bootstrap);
   const ready = useSplitStore((state) => state.ready);
+  const profileSetupCompleted = useSplitStore((state) => state.profileSetupCompleted);
   const settings = useSplitStore((state) => state.settings);
   const [bootstrapFailed, setBootstrapFailed] = useState(false);
   const [bootstrapErrorMessage, setBootstrapErrorMessage] = useState<
@@ -132,6 +133,17 @@ export default function RootLayout() {
       setBootstrapFailed(true);
     });
   }, [bootstrap]);
+
+  useEffect(() => {
+    if (!ready || !profileSetupCompleted || restoringBackup || Platform.OS === "web") return;
+    const check = () => {
+      const { runAutomaticBackup } = require("../src/features/split/backups") as typeof import("../src/features/split/backups");
+      void runAutomaticBackup().catch(() => undefined);
+    };
+    check();
+    const subscription = AppState.addEventListener("change", (state) => { if (state === "active") check(); });
+    return () => subscription.remove();
+  }, [ready, profileSetupCompleted, restoringBackup]);
 
   useEffect(() => {
     if (fontsLoaded && (ready || bootstrapFailed)) {

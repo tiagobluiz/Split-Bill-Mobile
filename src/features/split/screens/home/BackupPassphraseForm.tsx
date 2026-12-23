@@ -13,7 +13,7 @@ export function BackupPassphraseForm({
   onSubmit,
   onCancel,
 }: {
-  mode: "create" | "unlock" | "recovery" | "export";
+  mode: "create" | "unlock" | "recovery" | "export" | "settings";
   busy: boolean;
   error: TranslationKey | null;
   onSubmit: (passphrase: string) => void;
@@ -96,10 +96,10 @@ export function BackupPassphraseForm({
       <Pressable
         accessibilityRole="button"
         disabled={busy}
-        style={styles.button}
+        style={[styles.button, styles.cancel]}
         onPress={onCancel}
       >
-        <Text style={styles.body}>{t("common.cancel")}</Text>
+        <Text style={styles.cancelText}>{t("common.cancel")}</Text>
       </Pressable>
     </View>
   );
@@ -131,6 +131,8 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   primary: { backgroundColor: PALETTE.primary },
+  cancel: { backgroundColor: "#eeeeee" },
+  cancelText: { color: PALETTE.onSurface, fontFamily: FONTS.bodyBold, fontSize: 15 },
   primaryText: {
     color: PALETTE.onPrimary,
     fontFamily: FONTS.bodyBold,
