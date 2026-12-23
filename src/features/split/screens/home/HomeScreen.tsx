@@ -275,7 +275,11 @@ export function HomeScreenView() {
   const commitPendingDelete = async (nextPending: RecordActionTarget) => {
     clearTimeout(deleteTimeoutRef.current);
     deleteTimeoutRef.current = null;
-    await removeRecord(nextPending.id);
+    try {
+      await removeRecord(nextPending.id);
+    } catch {
+      Alert.alert(t("home.deleteSplitFailed"), t("common.tryAgain"));
+    }
     setPendingDelete((current) =>
       current?.id === nextPending.id ? null : current,
     );
@@ -283,7 +287,7 @@ export function HomeScreenView() {
 
   const queueDelete = (recordId: string, title: string) => {
     if (pendingDelete?.id && pendingDelete.id !== recordId) {
-      void removeRecord(pendingDelete.id);
+      void removeRecord(pendingDelete.id).catch(() => Alert.alert(t("home.deleteSplitFailed"), t("common.tryAgain")));
     }
 
     if (deleteTimeoutRef.current) {
@@ -309,7 +313,7 @@ export function HomeScreenView() {
         deleteTimeoutRef.current = null;
       }
       if (pendingDeleteOnUnmount) {
-        void removeRecord(pendingDeleteOnUnmount.id);
+        void removeRecord(pendingDeleteOnUnmount.id).catch(() => Alert.alert(t("home.deleteSplitFailed"), t("common.tryAgain")));
       }
     };
   }, [removeRecord]);

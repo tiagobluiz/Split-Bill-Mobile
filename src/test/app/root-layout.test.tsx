@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-
 const mockUseFonts = jest.fn();
 const mockListeners = new Set<() => void>();
 const mockRouterPush = jest.fn();
+let mockBackupRevision = 0;
 const mockRecordError = jest.fn();
 const mockStack = jest.fn((_props: any) => {
   const { Text } = require("react-native");
@@ -20,6 +21,7 @@ const mockAddNotificationResponseReceivedListener = jest.fn(
 
 const mockStoreState = {
   ready: false,
+  restoringBackup: false,
   bootstrap: jest.fn(async () => undefined),
   settings: {
     language: "en", },
@@ -69,6 +71,7 @@ jest.mock("../../features/split/store", () => {
   const React = require("react");
 
   return {
+    getBackupRevision: () => mockBackupRevision,
     useSplitStore: jest.fn((selector: (value: any) => any) =>
       React.useSyncExternalStore(
         (listener: () => void) => {
@@ -114,6 +117,8 @@ describe("root layout", () => {
     });
     mockListeners.clear();
     mockStoreState.ready = false;
+    mockStoreState.restoringBackup = false;
+    mockBackupRevision = 0;
     mockStoreState.bootstrap.mockReset();
     mockStoreState.bootstrap.mockImplementation(async () => undefined);
   });
@@ -163,6 +168,23 @@ describe("root layout", () => {
     await waitFor(() => {
       expect(mockRouterPush).toHaveBeenCalledWith("/split/draft-1/results");
     });
+  });
+
+  it.each([false, true])("defers reminder taps during restore (restore succeeds: %s)", async (succeeds) => {
+    mockStoreState.ready = true;
+    mockStoreState.restoringBackup = true;
+    mockUseFonts.mockReturnValue([true]);
+    render(<RootLayout />);
+    const listener = mockAddNotificationResponseReceivedListener.mock.calls[0][0];
+    if (succeeds) mockBackupRevision++;
+    act(() => listener({ notification: { request: { content: { data: { url: "/split/draft-1/results" } } } } }));
+    expect(mockRouterPush).not.toHaveBeenCalled();
+    act(() => {
+      mockStoreState.restoringBackup = false;
+      notifyStore();
+    });
+    if (succeeds) expect(mockRouterPush).not.toHaveBeenCalled();
+    else await waitFor(() => expect(mockRouterPush).toHaveBeenCalledWith("/split/draft-1/results"));
   });
 
   it("normalizes absolute notification urls into internal routes", async () => {

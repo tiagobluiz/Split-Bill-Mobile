@@ -1,4 +1,5 @@
 export const backupSettingsEn = {
+  "home.deleteSplitFailed": "Could not delete the split",
   "settings.backup.folderSelectedLabel": "Selected folder",
   "settings.backup.changeFolder": "Change folder",
   "settings.backup.settingsSection": "Backup settings",
@@ -31,6 +32,7 @@ export const backupSettingsEn = {
 } as const;
 
 export const backupSettingsPt = {
+  "home.deleteSplitFailed": "Não foi possível eliminar a divisão",
   "settings.backup.folderSelectedLabel": "Pasta selecionada",
   "settings.backup.changeFolder": "Alterar pasta",
   "settings.backup.settingsSection": "Definições das cópias",

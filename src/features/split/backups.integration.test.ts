@@ -505,6 +505,7 @@ describe("portable backups with SQLite and persistent files", () => {
     const restore = useSplitStore.getState().restoreFromBackup;
     const restoration = restore(imported, passphrase);
     expect(useSplitStore.getState().restoringBackup).toBe(true);
+    await expect(useSplitStore.getState().removeRecord("meal")).rejects.toThrow("Backup restore in progress");
     await expect(restore(imported, passphrase)).rejects.toThrow(
       "Restore already in progress",
     );
@@ -993,6 +994,14 @@ describe("portable backups with SQLite and persistent files", () => {
   test("rejects compressed archives before inflating them", () => {
     const compressed = zipSync({ "manifest.json": strToU8("repeated".repeat(1000)) }, { level: 9 });
     expect(() => format.decodeBackup(compressed)).toThrow();
+  });
+
+  test("rejects malformed ZIP64 metadata without hanging", () => {
+    const bytes = zipSync({ "manifest.json": strToU8("{}") }, { level: 0 });
+    const central = Buffer.from(bytes).indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+    expect(central).toBeGreaterThanOrEqual(0);
+    bytes.fill(0xff, central + 20, central + 24);
+    expect(() => format.decodeBackup(bytes)).toThrow();
   });
 
   test("rejects an empty passphrase", async () => {

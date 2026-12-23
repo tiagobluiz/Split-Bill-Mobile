@@ -740,6 +740,13 @@ let bootstrapPromise: Promise<void> | null = null;
 let reminderReconciliationPromise: Promise<void> | null = null;
 let ownerNameRevision = 0;
 let backupRevision = 0;
+export const getBackupRevision = () => backupRevision;
+
+async function waitForReminderReconciliation() {
+  while (reminderReconciliationPromise) {
+    await reminderReconciliationPromise.catch(() => undefined);
+  }
+}
 
 function enqueueStoreWrite<T>(job: () => Promise<T>) {
   if (useSplitStore.getState().restoringBackup) return Promise.reject(new Error("Backup restore in progress"));
@@ -885,6 +892,7 @@ export const useSplitStore = create<SplitStore>((set, get) => ({
     return draft;
   },
   async openRecord(id, shouldActivate) {
+    await waitForReminderReconciliation();
     if (get().restoringBackup) return null;
     const revision = backupRevision;
     const existing = get().records.find((record) => record.id === id);
@@ -893,7 +901,11 @@ export const useSplitStore = create<SplitStore>((set, get) => ({
       return existing;
     }
 
-    const stored = await getRecordById(id);
+    let stored = await getRecordById(id);
+    if (reminderReconciliationPromise) {
+      await waitForReminderReconciliation();
+      stored = await getRecordById(id);
+    }
     if (!stored || get().restoringBackup || revision !== backupRevision) {
       return null;
     }
@@ -908,11 +920,16 @@ export const useSplitStore = create<SplitStore>((set, get) => ({
     return latest;
   },
   async loadRecord(id, shouldKeep) {
+    await waitForReminderReconciliation();
     if (get().restoringBackup) return null;
     const revision = backupRevision;
     const existing = get().records.find((record) => record.id === id);
     if (existing) return existing;
-    const stored = await getRecordById(id);
+    let stored = await getRecordById(id);
+    if (reminderReconciliationPromise) {
+      await waitForReminderReconciliation();
+      stored = await getRecordById(id);
+    }
     if (!stored || get().restoringBackup || revision !== backupRevision) return null;
     const record = normalizeLoadedRecord(stored, get().settings);
     if (shouldKeep?.() === false) return record;
@@ -929,15 +946,12 @@ export const useSplitStore = create<SplitStore>((set, get) => ({
     });
   },
   async removeRecord(id) {
-    if (get().restoringBackup) return;
-    const revision = backupRevision;
+    return enqueueStoreWrite(async () => {
     const existing = get().records.find((record) => record.id === id) ?? await getRecordById(id);
-    if (get().restoringBackup || revision !== backupRevision) return;
     await deleteRecord(id);
     if (existing?.reminderState) {
       await cancelReminderState(existing.reminderState);
     }
-    if (revision !== backupRevision) return;
     notifyArchiveChange({ type: "delete", id });
     await removeInvoicePhoto(existing?.values.invoicePhotoUri);
     const next = get().records.filter((record) => record.id !== id);
@@ -947,6 +961,7 @@ export const useSplitStore = create<SplitStore>((set, get) => ({
         get().activeRecordId === id
           ? (next[0]?.id ?? null)
           : get().activeRecordId,
+    });
     });
   },
   async updateSettings(partial) {

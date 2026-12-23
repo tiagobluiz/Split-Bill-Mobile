@@ -9,7 +9,7 @@ import { useFonts, Inter_400Regular, Inter_500Medium, Inter_600SemiBold, Inter_7
 import { PublicSans_700Bold, PublicSans_900Black } from "@expo-google-fonts/public-sans";
 
 import { AppThemeProvider } from "../src/theme/provider";
-import { useSplitStore } from "../src/features/split/store";
+import { getBackupRevision, useSplitStore } from "../src/features/split/store";
 import { PALETTE } from "../src/theme/palette";
 import { getDefaultTranslationSettings, t, translateWithSettings } from "../src/i18n";
 import { LocalizationProvider } from "../src/i18n/provider";
@@ -54,14 +54,27 @@ function reportBootstrapFailure(error: unknown, attempt: "initial" | "retry") {
 
 function useNotificationObserver(restoringBackup: boolean, onReminderSignal?: () => Promise<void> | void) {
   const restoreInProgress = useRef(restoringBackup);
+  const restoreStartRevision = useRef(getBackupRevision());
+  const pendingReminder = useRef<{ route: string; revision: number } | null>(null);
+  if (restoringBackup && !restoreInProgress.current) restoreStartRevision.current = getBackupRevision();
   restoreInProgress.current = restoringBackup;
+  useEffect(() => {
+    if (restoringBackup || !pendingReminder.current) return;
+    const pending = pendingReminder.current;
+    pendingReminder.current = null;
+    if (pending.revision === getBackupRevision()) router.push(pending.route);
+    void onReminderSignal?.();
+  }, [restoringBackup, onReminderSignal]);
   useEffect(() => {
     const reconcileReminders = () => {
       void onReminderSignal?.();
     };
     const redirectToReminder = (urlCandidate: unknown) => {
-      if (restoreInProgress.current) return;
       const targetRoute = normalizeInternalRoute(urlCandidate);
+      if (restoreInProgress.current) {
+        if (targetRoute) pendingReminder.current = { route: targetRoute, revision: restoreStartRevision.current };
+        return;
+      }
       if (targetRoute) {
         router.push(targetRoute);
       }
