@@ -738,6 +738,7 @@ async function withRecordById(
 let storeWriteQueue = Promise.resolve();
 let bootstrapPromise: Promise<void> | null = null;
 let reminderReconciliationPromise: Promise<void> | null = null;
+let reminderReconciliationRevision = 0;
 let ownerNameRevision = 0;
 let backupRevision = 0;
 export const getBackupRevision = () => backupRevision;
@@ -745,6 +746,15 @@ export const getBackupRevision = () => backupRevision;
 async function waitForReminderReconciliation() {
   while (reminderReconciliationPromise) {
     await reminderReconciliationPromise.catch(() => undefined);
+  }
+}
+
+async function loadReminderConsistentRecord(id: string) {
+  for (;;) {
+    await waitForReminderReconciliation();
+    const revision = reminderReconciliationRevision;
+    const record = await getRecordById(id);
+    if (revision === reminderReconciliationRevision && !reminderReconciliationPromise) return record;
   }
 }
 
@@ -901,11 +911,7 @@ export const useSplitStore = create<SplitStore>((set, get) => ({
       return existing;
     }
 
-    let stored = await getRecordById(id);
-    if (reminderReconciliationPromise) {
-      await waitForReminderReconciliation();
-      stored = await getRecordById(id);
-    }
+    const stored = await loadReminderConsistentRecord(id);
     if (!stored || get().restoringBackup || revision !== backupRevision) {
       return null;
     }
@@ -925,11 +931,7 @@ export const useSplitStore = create<SplitStore>((set, get) => ({
     const revision = backupRevision;
     const existing = get().records.find((record) => record.id === id);
     if (existing) return existing;
-    let stored = await getRecordById(id);
-    if (reminderReconciliationPromise) {
-      await waitForReminderReconciliation();
-      stored = await getRecordById(id);
-    }
+    const stored = await loadReminderConsistentRecord(id);
     if (!stored || get().restoringBackup || revision !== backupRevision) return null;
     const record = normalizeLoadedRecord(stored, get().settings);
     if (shouldKeep?.() === false) return record;
@@ -1998,6 +2000,7 @@ export const useSplitStore = create<SplitStore>((set, get) => ({
   async reconcileReminders() {
     if (!get().ready || get().restoringBackup) return;
     if (reminderReconciliationPromise) return reminderReconciliationPromise;
+    reminderReconciliationRevision += 1;
     reminderReconciliationPromise = (async () => {
     let retry: boolean;
     do {

@@ -77,7 +77,7 @@ class BackupFolderModule : Module() {
       check(settings.edit().clear().commit())
     }
     AsyncFunction("list") {
-      entries(requireFolder()).map { mapOf("name" to it.name, "size" to it.size) }
+      entries(requireFolder()).map { mapOf("name" to it.name, "size" to it.size, "identity" to it.uri.toString(), "modifiedAt" to it.modifiedAt) }
     }
     AsyncFunction("save") { name: String, sourceUri: String, limit: Int ->
       require(archiveName.matches(name))
@@ -118,8 +118,11 @@ class BackupFolderModule : Module() {
         throw error
       }
     }
-    AsyncFunction("delete") { name: String ->
-      check(DocumentsContract.deleteDocument(resolver, entry(name).uri))
+    AsyncFunction("delete") { name: String, identity: String, modifiedAt: Double, size: Double ->
+      val current = entry(name)
+      check(current.uri.toString() == identity && current.modifiedAt != null && current.size != null &&
+        current.modifiedAt == modifiedAt.toLong() && current.size == size.toLong())
+      check(DocumentsContract.deleteDocument(resolver, current.uri))
     }
   }
 
@@ -156,18 +159,18 @@ class BackupFolderModule : Module() {
     }
   }
 
-  private data class Entry(val uri: Uri, val name: String, val size: Long?)
+  private data class Entry(val uri: Uri, val name: String, val size: Long?, val modifiedAt: Long?)
 
   private fun entries(tree: Uri): List<Entry> {
     val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-    val fields = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_SIZE, Document.COLUMN_MIME_TYPE)
+    val fields = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_SIZE, Document.COLUMN_MIME_TYPE, Document.COLUMN_LAST_MODIFIED)
     return requireNotNull(resolver.query(children, fields, null, null, null)).use { cursor ->
       buildList {
         while (cursor.moveToNext()) {
           val name = cursor.getString(1) ?: continue
           if (cursor.getString(3) != Document.MIME_TYPE_DIR && archiveName.matches(name)) {
             val uri = DocumentsContract.buildDocumentUriUsingTree(tree, cursor.getString(0))
-            add(Entry(uri, name, if (cursor.isNull(2)) null else cursor.getLong(2)))
+            add(Entry(uri, name, if (cursor.isNull(2)) null else cursor.getLong(2), if (cursor.isNull(4)) null else cursor.getLong(4)))
           }
         }
       }

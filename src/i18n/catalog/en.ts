@@ -260,7 +260,7 @@ const enPlain = {
   "settings.backup.importFailed": "Could not import backup",
   "settings.backup.error.restore": "Could not restore the backup. Your current data is still in place.",
   "settings.backup.error.export": "Could not export the backup.",
-  "settings.backup.error.delete": "Could not delete the backup.",
+  "settings.backup.error.delete": "Could not delete the backup. It may have changed; reopen this screen and try again.",
   "settings.backup.error.history": "Could not load backup history.",
   "tags.label": "Tags",
   "tags.settingsTitle": "Tags",

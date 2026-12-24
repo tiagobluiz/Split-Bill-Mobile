@@ -661,22 +661,22 @@ describe("split store", () => {
     expect(storageMocks.getRecordById).toHaveBeenCalledWith("waiting");
   });
 
-  it("reloads a split whose read overlaps reminder reconciliation", async () => {
+  it.each(["openRecord", "loadRecord"] as const)("reloads a split when reconciliation finishes during %s", async (method) => {
     const original = createRecord({ id: "waiting" });
     const refreshed = { ...original, values: { ...original.values, splitName: "Refreshed" } };
     const { storeModule, storageMocks, reminderMocks } = await loadReadyStore({ recordById: refreshed });
     storeModule.useSplitStore.setState({ records: [], activeRecordId: null });
     const read = createDeferred<any>();
     storageMocks.getRecordById.mockReturnValueOnce(read.promise);
-    const opening = storeModule.useSplitStore.getState().openRecord("waiting");
+    const opening = storeModule.useSplitStore.getState()[method]("waiting");
+    await Promise.resolve();
     await Promise.resolve();
     const deferred = createDeferred<any>();
     reminderMocks.reconcileScheduledReminders.mockReturnValueOnce(deferred.promise);
     const reconciling = storeModule.useSplitStore.getState().reconcileReminders();
-    read.resolve(original);
-    await Promise.resolve();
     deferred.resolve({ records: [], changed: false, changedRecordIds: [] });
     await reconciling;
+    read.resolve(original);
     expect((await opening)?.values.splitName).toBe("Refreshed");
   });
 

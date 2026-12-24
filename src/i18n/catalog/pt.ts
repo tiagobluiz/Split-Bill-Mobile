@@ -225,7 +225,7 @@ const ptPlain: Record<TranslationKey, string> = {
   "settings.backup.importFailed": "Não foi possível importar a cópia",
   "settings.backup.error.restore": "Não foi possível restaurar a cópia. Os dados atuais foram preservados.",
   "settings.backup.error.export": "Não foi possível exportar a cópia.",
-  "settings.backup.error.delete": "Não foi possível eliminar a cópia.",
+  "settings.backup.error.delete": "Não foi possível eliminar a cópia. Pode ter sido alterada; volta a abrir este ecrã e tenta novamente.",
   "settings.backup.error.history": "Não foi possível carregar o histórico de cópias.",
   "tags.label": "Tags",
   "tags.settingsTitle": "Tags",

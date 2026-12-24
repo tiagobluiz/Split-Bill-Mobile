@@ -10,6 +10,7 @@ export type BackupPreferences = {
   lastError: boolean;
   cleanupPending: boolean;
   automaticNames: string[];
+  automaticRevisions: Record<string, { identity: string; modifiedAt: number; size: number }>;
 };
 
 const preferencesKey = "@split-bill/backup-preferences";
@@ -25,6 +26,7 @@ const defaults: BackupPreferences = {
   lastError: false,
   cleanupPending: false,
   automaticNames: [],
+  automaticRevisions: {},
 };
 const listeners = new Set<() => void>();
 let writes: Promise<unknown> = Promise.resolve();
@@ -102,6 +104,8 @@ export async function readBackupPreferences(): Promise<BackupPreferences> {
     automaticNames: Array.isArray(parsed.automaticNames)
       ? parsed.automaticNames.filter((name): name is string => typeof name === "string")
       : [],
+    automaticRevisions: parsed.automaticRevisions && typeof parsed.automaticRevisions === "object" && !Array.isArray(parsed.automaticRevisions)
+      ? parsed.automaticRevisions : {},
   };
 }
 

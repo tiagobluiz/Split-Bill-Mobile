@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 public final class BackupFolderModule: Module {
   private let storageKey = "SplitBill.BackupFolder"
   private let files = FileManager.default
-  private let entryKeys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
+  private let entryKeys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .fileResourceIdentifierKey, .contentModificationDateKey]
   private var pickerDelegate: FolderPickerDelegate?
 
   public func definition() -> ModuleDefinition {
@@ -50,6 +50,8 @@ public final class BackupFolderModule: Module {
                 info.isRegularFile == true, info.isSymbolicLink != true else { return nil }
               var entry: [String: Any] = ["name": url.lastPathComponent]
               if let size = info.fileSize { entry["size"] = size }
+              if let identifier = info.fileResourceIdentifier { entry["identity"] = String(describing: identifier) }
+              if let modified = info.contentModificationDate { entry["modifiedAt"] = modified.timeIntervalSince1970 * 1000 }
               return entry
             }
         }
@@ -80,9 +82,12 @@ public final class BackupFolderModule: Module {
       }
     }
 
-    AsyncFunction("delete") { (name: String) in
+    AsyncFunction("delete") { (name: String, identity: String, modifiedAt: Double, size: Double) in
       try self.withArchive(name, writing: true, options: .forDeleting) { url in
-        _ = try self.regularFile(url)
+        let info = try self.regularFile(url)
+        guard let identifier = info.fileResourceIdentifier, let modified = info.contentModificationDate,
+          let currentSize = info.fileSize, String(describing: identifier) == identity,
+          modified.timeIntervalSince1970 * 1000 == modifiedAt, Double(currentSize) == size else { throw FolderError.invalidFile }
         try self.files.removeItem(at: url)
       }
     }

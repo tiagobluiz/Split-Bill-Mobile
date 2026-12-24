@@ -225,6 +225,8 @@ describe("portable backups with SQLite and persistent files", () => {
   let externalFolder: string;
   let folderAccessible: boolean;
   let scheduledVisible: boolean;
+  let folderSaveWait: Promise<void> | null;
+  let folderSaveStarted: (() => void) | null;
 
   function resolve(...parts: (string | { path: string })[]) {
     const [first, ...rest] = parts;
@@ -322,6 +324,8 @@ describe("portable backups with SQLite and persistent files", () => {
     folderByInstallation = new Set();
     folderAccessible = true;
     scheduledVisible = true;
+    folderSaveWait = null;
+    folderSaveStarted = null;
     jest.doMock("./backupFolder", () => ({
       backupFolder: {
         choose: async () => {
@@ -338,10 +342,14 @@ describe("portable backups with SQLite and persistent files", () => {
           return readdirSync(externalFolder).map((name) => ({
             name,
             size: statSync(join(externalFolder, name)).size,
+            identity: `${name}:${statSync(join(externalFolder, name)).ino}`,
+            modifiedAt: statSync(join(externalFolder, name)).mtimeMs,
           }));
         },
         save: async (name: string, uri: string) => {
           if (!folderAccessible) throw new Error("Folder access was revoked");
+          folderSaveStarted?.();
+          await folderSaveWait;
           writeFileSync(
             join(externalFolder, name),
             readFileSync(fileURLToPath(uri)),
@@ -352,7 +360,13 @@ describe("portable backups with SQLite and persistent files", () => {
             fileURLToPath(uri),
             readFileSync(join(externalFolder, name)),
           ),
-        delete: async (name: string) => rmSync(join(externalFolder, name)),
+        delete: async (name: string, identity: string, modifiedAt: number, size: number) => {
+          const path = join(externalFolder, name);
+          const info = statSync(path);
+          if (`${name}:${info.ino}` !== identity || info.mtimeMs !== modifiedAt || info.size !== size)
+            throw new Error("Backup has changed");
+          rmSync(path);
+        },
       },
     }));
     closeOpenConnections = [];
@@ -937,6 +951,78 @@ describe("portable backups with SQLite and persistent files", () => {
     expect(history.some((entry) => entry.kind === "automatic")).toBe(true);
   }, 30000);
 
+  test("does not delete an external backup replaced after history was read", async () => {
+    await boot();
+    await service.chooseBackupFolder();
+    await service.createBackup(passphrase);
+    const entry = (await service.listBackups()).entries.find((item) => item.kind === "manual")!;
+    const path = join(externalFolder, entry.name);
+    writeFileSync(path, "replacement");
+    await expect(service.deleteBackup(entry)).rejects.toThrow("changed");
+    expect(readFileSync(path, "utf8")).toBe("replacement");
+  }, 30000);
+
+  test("does not delete a folder backup without verifiable revision metadata", async () => {
+    await boot();
+    await service.chooseBackupFolder();
+    await service.createBackup(passphrase);
+    const entry = (await service.listBackups()).entries.find((item) => item.kind === "manual")!;
+    await expect(service.deleteBackup({ ...entry, revision: undefined })).rejects.toThrow("identity");
+    expect(existsSync(join(externalFolder, entry.name))).toBe(true);
+  }, 30000);
+
+  test("automatic cleanup preserves a backup replaced after it was created", async () => {
+    await boot();
+    const preferences = require("./backupPreferences") as typeof import("./backupPreferences");
+    await preferences.saveBackupPassphrase(passphrase);
+    await preferences.updateBackupPreferences({ schedule: "daily", retention: 3 });
+    await service.chooseBackupFolder();
+    jest.useFakeTimers();
+    try {
+      for (let day = 1; day <= 3; day++) {
+        jest.setSystemTime(new Date(`2030-01-0${day}T10:00:00Z`));
+        await service.runAutomaticBackup();
+      }
+      const entries = (await service.listBackups()).entries.filter((entry) => entry.kind === "automatic");
+      const path = join(externalFolder, entries[entries.length - 1].name);
+      writeFileSync(path, "replacement");
+      jest.setSystemTime(new Date("2030-01-04T10:00:00Z"));
+      await expect(service.runAutomaticBackup()).rejects.toThrow("changed");
+      expect(readFileSync(path, "utf8")).toBe("replacement");
+    } finally { jest.useRealTimers(); }
+  }, 30000);
+
+  test("does not hold the database write queue while a folder provider is stalled", async () => {
+    await boot();
+    await service.chooseBackupFolder();
+    let release!: () => void;
+    folderSaveWait = new Promise<void>((resolve) => { release = resolve; });
+    const started = new Promise<void>((resolve) => { folderSaveStarted = resolve; });
+    const backup = service.createBackup(passphrase);
+    await started;
+    const settings = require("../../storage/settings") as typeof import("../../storage/settings");
+    await settings.saveAppSettings({ language: "pt" });
+    expect((await settings.getAppSettings()).language).toBe("pt");
+    release();
+    await backup;
+  }, 30000);
+
+  test("leaves new live changes intact if they occur while recovery is being saved", async () => {
+    await boot();
+    const settings = require("../../storage/settings") as typeof import("../../storage/settings");
+    await settings.saveAppSettings({ language: "en" });
+    await service.chooseBackupFolder();
+    let release!: () => void;
+    folderSaveWait = new Promise<void>((resolve) => { release = resolve; });
+    const started = new Promise<void>((resolve) => { folderSaveStarted = resolve; });
+    const restore = service.restoreBackup(format.decodeBackup(encode()), passphrase);
+    await started;
+    await settings.saveAppSettings({ language: "pt" });
+    release();
+    await expect(restore).rejects.toMatchObject({ code: "recovery" });
+    expect((await settings.getAppSettings()).language).toBe("pt");
+  }, 30000);
+
   test("retains other devices' automatic backups when applying this device's limit", async () => {
     await boot();
     const preferences = require("./backupPreferences") as typeof import("./backupPreferences");
@@ -967,6 +1053,17 @@ describe("portable backups with SQLite and persistent files", () => {
     const reminders = require("./backupReminders") as typeof import("./backupReminders");
     await expect(reminders.reconcileBackupReminders("en")).resolves.toEqual({ pending: false, changed: true });
     expect(native.schedule).not.toHaveBeenCalled();
+  }, 30000);
+
+  test("does not export a pending debt reminder for a settled participant", async () => {
+    await boot();
+    const data = fixture();
+    data.records[0].reminders.participantDebtReminders["local-friend"] = reminder;
+    await service.restoreBackup(format.decodeBackup(encode(data)), passphrase);
+    await service.createBackup(passphrase);
+    const entry = (await service.listBackups()).entries.find((item) => item.kind === "manual")!;
+    const archived = await unlock(await service.openBackup(entry));
+    expect(archived.data.records.find((record) => record.id === "meal")?.reminders.participantDebtReminders).toEqual({});
   }, 30000);
 
   test("keeps restored reminder jobs pending if no native notification was created", async () => {

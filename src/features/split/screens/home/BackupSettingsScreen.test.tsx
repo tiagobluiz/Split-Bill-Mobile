@@ -374,7 +374,7 @@ it("shows the backup again if final deletion fails", async () => {
     await act(async () => {
       jest.advanceTimersByTime(DELETE_UNDO_MS);
     });
-    expect(screen.getByText("Could not delete the backup.")).toBeTruthy();
+    expect(screen.getByText(/Could not delete the backup/)).toBeTruthy();
     expect(screen.getByRole("button", { name: backupRow })).toBeTruthy();
   } finally {
     jest.useRealTimers();

@@ -10,6 +10,7 @@ import { readBackupSource, replaceBackupData } from "../../storage/backup";
 import { withNonRetryingDatabaseTransaction } from "../../storage/database";
 import { readAppSettings } from "../../storage/settings";
 import { backupFolder } from "./backupFolder";
+import { getReminderDebtorIds } from "./reminderDebtors";
 import {
   readBackupPassphrase,
   readBackupPreferences,
@@ -49,6 +50,7 @@ export type BackupEntry = {
   size: number | null;
   kind: BackupKind;
   location: "local" | "folder";
+  revision?: { identity: string; modifiedAt: number; size: number };
 };
 
 function historyDirectory() {
@@ -95,8 +97,13 @@ export async function listBackups() {
   if (folder && backupFolder) {
     try {
       entries.push(
-        ...(await backupFolder.list()).flatMap(({ name, size }) =>
-          backupEntry(name, size ?? null, "folder"),
+        ...(await backupFolder.list()).flatMap(({ name, size, identity, modifiedAt }) =>
+          backupEntry(name, size ?? null, "folder").map((entry) => ({
+            ...entry,
+            revision: typeof identity === "string" && typeof modifiedAt === "number" && typeof size === "number"
+              ? { identity, modifiedAt, size }
+              : undefined,
+          })),
         ),
       );
     } catch {
@@ -266,13 +273,15 @@ async function packageSource(
       ...pending?.participantDebtReminders,
       ...active.participantDebtReminders,
     };
+    const debtors = new Set(getReminderDebtorIds(record.values));
+    const settled = new Set(record.settlementState?.settledParticipantIds ?? []);
     records.push({
       ...record,
       reminders: {
         splitReminder: active.splitReminder ?? pending?.splitReminder,
         participantDebtReminders: Object.fromEntries(
           record.values.participants.flatMap(({ id }) =>
-            debtReminders[id] ? [[id, debtReminders[id]]] : [],
+            debtReminders[id] && debtors.has(id) && !settled.has(id) ? [[id, debtReminders[id]]] : [],
           ),
         ),
       },
@@ -294,16 +303,20 @@ async function packageSource(
 }
 
 async function writeBackup(passphrase: string, kind: "manual" | "automatic") {
-  return withNonRetryingDatabaseTransaction(async (db) => {
-    return savePackage(
-      await packageSource(
-        await readBackupSource(db),
-        kind,
-        await readPendingBackupReminders(db),
-      ),
-      passphrase,
-    );
-  });
+  const { source, reminders } = await captureBackupSource();
+  return savePackage(await packageSource(source, kind, reminders), passphrase);
+}
+
+function captureBackupSource() {
+  return withNonRetryingDatabaseTransaction(async (db) => ({
+    source: await readBackupSource(db),
+    reminders: await readPendingBackupReminders(db),
+  }));
+}
+
+function sameSnapshot(a: Awaited<ReturnType<typeof captureBackupSource>>, b: Awaited<ReturnType<typeof captureBackupSource>>) {
+  return JSON.stringify(a.source) === JSON.stringify(b.source) &&
+    JSON.stringify([...a.reminders]) === JSON.stringify([...b.reminders]);
 }
 
 let backupQueue: Promise<unknown> = Promise.resolve();
@@ -355,11 +368,16 @@ async function cleanAutomaticBackups() {
     const obsolete = history.entries
       .filter((entry) => entry.kind === "automatic" && owned.has(`${entry.location}:${entry.name}`))
       .slice(preferences.retention);
+    const revisions = { ...preferences.automaticRevisions };
     for (const entry of obsolete) {
+      const key = `${entry.location}:${entry.name}`;
+      if (entry.location === "folder" && (!entry.revision || JSON.stringify(entry.revision) !== JSON.stringify(revisions[key])))
+        throw new Error("Backup has changed or its identity is unavailable");
       await deleteBackup(entry);
-      owned.delete(`${entry.location}:${entry.name}`);
+      owned.delete(key);
+      delete revisions[key];
     }
-    await updateBackupPreferences({ automaticNames: [...owned] });
+    await updateBackupPreferences({ automaticNames: [...owned], automaticRevisions: revisions });
   }
   await updateBackupPreferences({ cleanupPending: false, lastError: false });
 }
@@ -379,11 +397,14 @@ export function runAutomaticBackup() {
       if (!passphrase) throw new Error("Backup passphrase is unavailable");
       const name = await writeBackup(passphrase, "automatic");
       const current = await readBackupPreferences();
+      const historyAfterSave = await listBackups();
+      const saved = historyAfterSave.entries.find((entry) => `${entry.location}:${entry.name}` === name);
       await updateBackupPreferences({
         lastSuccess: new Date().toISOString(),
         lastError: false,
         cleanupPending: true,
         automaticNames: [...current.automaticNames, name],
+        automaticRevisions: { ...current.automaticRevisions, ...(saved?.revision ? { [name]: saved.revision } : {}) },
       });
       await cleanAutomaticBackups();
     } catch (error) {
@@ -468,7 +489,9 @@ export async function deleteBackup(entry: BackupEntry) {
   else {
     if (!backupFolder || !backupName.test(entry.name))
       throw new BackupError("invalid");
-    await backupFolder.delete(entry.name);
+    if (!entry.revision) throw new Error("Backup identity is unavailable");
+    const { identity, modifiedAt, size } = entry.revision;
+    await backupFolder.delete(entry.name, identity, modifiedAt, size);
   }
 }
 
@@ -606,23 +629,23 @@ function removeOldPhotos(source: BackupSource) {
     removeOwned(record.values.invoicePhotoUri, "invoice-photos");
 }
 
-export async function restoreBackup(backup: ParsedBackup, passphrase: string) {
+export function restoreBackup(backup: ParsedBackup, passphrase: string) {
+  return serializeBackup(() => restoreBackupSerialized(backup, passphrase));
+}
+
+async function restoreBackupSerialized(backup: ParsedBackup, passphrase: string) {
   const staged: File[] = [];
-  // Capture the exact live data and finish the recovery copy before any destructive statements run.
+  const snapshot = await captureBackupSource();
+  try {
+    await savePackage(await packageSource(snapshot.source, "recovery", snapshot.reminders), passphrase);
+  } catch (cause) {
+    throw new BackupError("recovery", { cause });
+  }
+  // Verify that the recovery snapshot still matches before replacing data.
   const result = await withNonRetryingDatabaseTransaction(async (db) => {
-    const source = await readBackupSource(db);
-    try {
-      await savePackage(
-        await packageSource(
-          source,
-          "recovery",
-          await readPendingBackupReminders(db),
-        ),
-        passphrase,
-      );
-    } catch (cause) {
-      throw new BackupError("recovery", { cause });
-    }
+    const current = { source: await readBackupSource(db), reminders: await readPendingBackupReminders(db) };
+    if (!sameSnapshot(snapshot, current)) throw new BackupError("recovery");
+    const source = current.source;
     const data = stagePhotos(backup, staged);
     await replaceBackupData(db, data);
     await queueRestoredReminders(db, source.records, data);
