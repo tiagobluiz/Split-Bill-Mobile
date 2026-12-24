@@ -1593,7 +1593,7 @@ describe("split screens", () => {
     toast.mockRestore();
   });
 
-  it("opens Tags and returns using Android back, with the data notice on Settings", () => {
+  it("opens Tags and returns using Android back, with backup settings available", () => {
     const handlers: Array<() => boolean | null | undefined> = [];
     const backSpy = jest.spyOn(BackHandler, "addEventListener").mockImplementation((eventName, handler) => {
       if (eventName === "hardwareBackPress") handlers.push(handler);
@@ -1605,8 +1605,8 @@ describe("split screens", () => {
     expect(screen.getByLabelText("Add tag")).toBeTruthy();
     act(() => { expect(handlers[handlers.length - 1]()).toBe(true); });
     expect(screen.getByText("Organization")).toBeTruthy();
-    expect(screen.getByText(/Deleting this app data/)).toBeTruthy();
-    expect(screen.queryByLabelText("About your data")).toBeNull();
+    expect(screen.getByLabelText("Backup & restore")).toBeTruthy();
+    expect(screen.queryByText("About your data")).toBeNull();
     backSpy.mockRestore();
   });
 

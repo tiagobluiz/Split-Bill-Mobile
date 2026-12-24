@@ -1,6 +1,6 @@
 import "react-native-gesture-handler";
-import { useEffect, useState } from "react";
-import { AppState, Pressable, Text, View } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { AppState, Platform, Pressable, Text, View } from "react-native";
 import { Stack, router } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import * as SplashScreen from "expo-splash-screen";
@@ -9,7 +9,7 @@ import { useFonts, Inter_400Regular, Inter_500Medium, Inter_600SemiBold, Inter_7
 import { PublicSans_700Bold, PublicSans_900Black } from "@expo-google-fonts/public-sans";
 
 import { AppThemeProvider } from "../src/theme/provider";
-import { useSplitStore } from "../src/features/split/store";
+import { getBackupRevision, useSplitStore } from "../src/features/split/store";
 import { PALETTE } from "../src/theme/palette";
 import { getDefaultTranslationSettings, t, translateWithSettings } from "../src/i18n";
 import { LocalizationProvider } from "../src/i18n/provider";
@@ -52,13 +52,29 @@ function reportBootstrapFailure(error: unknown, attempt: "initial" | "retry") {
   return message;
 }
 
-function useNotificationObserver(onReminderSignal?: () => Promise<void> | void) {
+function useNotificationObserver(restoringBackup: boolean, onReminderSignal?: () => Promise<void> | void) {
+  const restoreInProgress = useRef(restoringBackup);
+  const restoreStartRevision = useRef(getBackupRevision());
+  const pendingReminder = useRef<{ route: string; revision: number } | null>(null);
+  if (restoringBackup && !restoreInProgress.current) restoreStartRevision.current = getBackupRevision();
+  restoreInProgress.current = restoringBackup;
+  useEffect(() => {
+    if (restoringBackup || !pendingReminder.current) return;
+    const pending = pendingReminder.current;
+    pendingReminder.current = null;
+    if (pending.revision === getBackupRevision()) router.push(pending.route);
+    void onReminderSignal?.();
+  }, [restoringBackup, onReminderSignal]);
   useEffect(() => {
     const reconcileReminders = () => {
       void onReminderSignal?.();
     };
     const redirectToReminder = (urlCandidate: unknown) => {
       const targetRoute = normalizeInternalRoute(urlCandidate);
+      if (restoreInProgress.current) {
+        if (targetRoute) pendingReminder.current = { route: targetRoute, revision: restoreStartRevision.current };
+        return;
+      }
       if (targetRoute) {
         router.push(targetRoute);
       }
@@ -104,9 +120,11 @@ function useNotificationObserver(onReminderSignal?: () => Promise<void> | void) 
 
 export default function RootLayout() {
   const reconcileReminders = useSplitStore((state) => state.reconcileReminders);
-  useNotificationObserver(reconcileReminders);
+  const restoringBackup = useSplitStore((state) => state.restoringBackup === true);
+  useNotificationObserver(restoringBackup, reconcileReminders);
   const bootstrap = useSplitStore((state) => state.bootstrap);
   const ready = useSplitStore((state) => state.ready);
+  const profileSetupCompleted = useSplitStore((state) => state.profileSetupCompleted);
   const settings = useSplitStore((state) => state.settings);
   const [bootstrapFailed, setBootstrapFailed] = useState(false);
   const [bootstrapErrorMessage, setBootstrapErrorMessage] = useState<
@@ -128,6 +146,17 @@ export default function RootLayout() {
       setBootstrapFailed(true);
     });
   }, [bootstrap]);
+
+  useEffect(() => {
+    if (!ready || !profileSetupCompleted || restoringBackup || Platform.OS === "web") return;
+    const check = () => {
+      const { runAutomaticBackup } = require("../src/features/split/backups") as typeof import("../src/features/split/backups");
+      void runAutomaticBackup().catch(() => undefined);
+    };
+    check();
+    const subscription = AppState.addEventListener("change", (state) => { if (state === "active") check(); });
+    return () => subscription.remove();
+  }, [ready, profileSetupCompleted, restoringBackup]);
 
   useEffect(() => {
     if (fontsLoaded && (ready || bootstrapFailed)) {

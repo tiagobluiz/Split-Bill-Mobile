@@ -18,11 +18,16 @@ export type BottomAction = {
   tone?: "default" | "danger";
   selected?: boolean;
   disabled?: boolean;
+  content?: ReactNode;
 };
 
-export function BottomActionSheet({ visible, title, cancelLabel, bottomInset, options, onDismiss, onDismissComplete, selectionMode = false }: {
+export function BottomActionSheet({ visible, title, description, cancelLabel, bottomInset, options, onDismiss, onDismissComplete, selectionMode = false, confirmationContent, avoidKeyboard = false, dismissDisabled = false }: {
   visible: boolean;
   title: string;
+  description?: string;
+  confirmationContent?: ReactNode;
+  avoidKeyboard?: boolean;
+  dismissDisabled?: boolean;
   cancelLabel: string;
   bottomInset: number;
   options: BottomAction[];
@@ -50,10 +55,24 @@ export function BottomActionSheet({ visible, title, cancelLabel, bottomInset, op
     return () => clearTimeout(timeout);
   }, [completeDismissal, visible]);
 
+  if (confirmationContent) {
+    return (
+      <BottomSheetFrame visible={visible} title={title} bottomInset={bottomInset} onDismiss={onDismiss}
+        onDismissComplete={completeDismissal} swipeToDismiss={!dismissDisabled} avoidKeyboard={avoidKeyboard}
+        overlayStyle={{ paddingHorizontal: 0 }}
+        cardStyle={{ maxWidth: undefined, borderBottomLeftRadius: 0, borderBottomRightRadius: 0, paddingHorizontal: 22, flexShrink: 1 }}>
+        <ScrollView style={{ maxHeight: windowHeight * 0.72 }} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+          {confirmationContent}
+        </ScrollView>
+      </BottomSheetFrame>
+    );
+  }
+
   return <BottomSheetFrame visible={visible} title={title} bottomInset={bottomInset} onDismiss={onDismiss} onDismissComplete={completeDismissal}
-    swipeToDismiss
+    swipeToDismiss={!dismissDisabled}
     overlayStyle={{ paddingHorizontal: 0 }}
     cardStyle={{ maxWidth: undefined, borderBottomLeftRadius: 0, borderBottomRightRadius: 0, paddingHorizontal: 22, gap: 12 }}>
+        {description ? <Text fontFamily={FONTS.body} fontSize={15} color={PALETTE.onSurfaceVariant}>{description}</Text> : null}
         <ScrollView style={{ maxHeight: windowHeight * 0.55 }} keyboardShouldPersistTaps="handled">
         <YStack gap={0}>
           {options.map((option) => {
@@ -68,6 +87,7 @@ export function BottomActionSheet({ visible, title, cancelLabel, bottomInset, op
                 </View>
                 {selectionMode ? <View style={{ width: 28, height: 28, borderRadius: 14, borderWidth: option.selected ? 0 : 1.5, borderColor: PALETTE.onSurfaceVariant, backgroundColor: option.selected ? PALETTE.primary : "transparent", alignItems: "center", justifyContent: "center" }}>{option.selected ? <Check size={17} color={PALETTE.onPrimary} strokeWidth={3} /> : null}</View> : null}
               </Pressable>
+              {option.content}
             </View>;
 
           })}

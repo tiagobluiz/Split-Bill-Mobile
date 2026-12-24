@@ -646,6 +646,40 @@ describe("split store", () => {
     expect(reminderMocks.reconcileScheduledReminders).toHaveBeenCalledTimes(2);
   });
 
+  it("waits for reminder reconciliation before loading a split", async () => {
+    const record = createRecord({ id: "waiting" });
+    const { storeModule, storageMocks, reminderMocks } = await loadReadyStore({ recordById: record });
+    storeModule.useSplitStore.setState({ records: [], activeRecordId: null });
+    const deferred = createDeferred<any>();
+    reminderMocks.reconcileScheduledReminders.mockReturnValueOnce(deferred.promise);
+    const reconciling = storeModule.useSplitStore.getState().reconcileReminders();
+    const opening = storeModule.useSplitStore.getState().openRecord("waiting");
+    expect(storageMocks.getRecordById).not.toHaveBeenCalled();
+    deferred.resolve({ records: [], changed: false, changedRecordIds: [] });
+    await reconciling;
+    expect((await opening)?.id).toBe("waiting");
+    expect(storageMocks.getRecordById).toHaveBeenCalledWith("waiting");
+  });
+
+  it.each(["openRecord", "loadRecord"] as const)("reloads a split when reconciliation finishes during %s", async (method) => {
+    const original = createRecord({ id: "waiting" });
+    const refreshed = { ...original, values: { ...original.values, splitName: "Refreshed" } };
+    const { storeModule, storageMocks, reminderMocks } = await loadReadyStore({ recordById: refreshed });
+    storeModule.useSplitStore.setState({ records: [], activeRecordId: null });
+    const read = createDeferred<any>();
+    storageMocks.getRecordById.mockReturnValueOnce(read.promise);
+    const opening = storeModule.useSplitStore.getState()[method]("waiting");
+    await Promise.resolve();
+    await Promise.resolve();
+    const deferred = createDeferred<any>();
+    reminderMocks.reconcileScheduledReminders.mockReturnValueOnce(deferred.promise);
+    const reconciling = storeModule.useSplitStore.getState().reconcileReminders();
+    deferred.resolve({ records: [], changed: false, changedRecordIds: [] });
+    await reconciling;
+    read.resolve(original);
+    expect((await opening)?.values.splitName).toBe("Refreshed");
+  });
+
   it("deletes an item from the requested draft after another draft becomes active", async () => {
     const first = createRecord({ id: "first" });
     const second = createRecord({ id: "second" });

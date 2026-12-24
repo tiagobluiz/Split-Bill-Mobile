@@ -1,6 +1,36 @@
 import "@testing-library/jest-native/extend-expect";
 import { cleanup } from "@testing-library/react-native";
 
+jest.mock("@react-native-async-storage/async-storage", () => {
+  const values = new Map<string, string>();
+  return {
+    __esModule: true,
+    default: {
+      getItem: async (key: string) => values.get(key) ?? null,
+      setItem: async (key: string, value: string) => { values.set(key, value); },
+      removeItem: async (key: string) => { values.delete(key); },
+      clear: async () => { values.clear(); },
+    },
+  };
+});
+
+jest.mock("expo-secure-store", () => {
+  const values = new Map<string, string>();
+  return {
+    WHEN_UNLOCKED_THIS_DEVICE_ONLY: 1,
+    getItemAsync: async (key: string) => values.get(key) ?? null,
+    setItemAsync: async (key: string, value: string) => { values.set(key, value); },
+    deleteItemAsync: async (key: string) => { values.delete(key); },
+    __reset: () => { values.clear(); },
+  };
+});
+
+beforeEach(async () => {
+  const storage = require("@react-native-async-storage/async-storage").default;
+  await storage.clear();
+  require("expo-secure-store").__reset();
+});
+
 jest.mock("expo-notifications", () => {
   const createSubscription = () => ({
     remove: jest.fn(),
@@ -113,6 +143,8 @@ jest.mock("lucide-react-native", () => {
   return {
     SlidersHorizontal: Icon, Layers: Icon, Shield: Icon, Globe: Icon, Volume2: Icon, List: Icon, CircleCheck: Icon, ChartNoAxesColumn: Icon, ChevronLeft: Icon,
     AlertTriangle: Icon,
+    Archive: Icon,
+    FileArchive: Icon,
     ArchiveRestore: Icon,
     ArrowLeft: Icon,
     ArrowRight: Icon,
@@ -121,6 +153,8 @@ jest.mock("lucide-react-native", () => {
     Bot: Icon,
     Camera: Icon,
     CalendarDays: Icon,
+    CalendarClock: Icon,
+    LockKeyhole: Icon,
     Clock3: Icon,
     Check: Icon,
     CheckCircle2: Icon,
@@ -132,8 +166,10 @@ jest.mock("lucide-react-native", () => {
     Eye: Icon,
     EllipsisVertical: Icon,
     FileText: Icon,
+    FileUp: Icon,
     FileJson: Icon,
     Filter: Icon,
+    Folder: Icon,
     Hash: Icon,
     Heart: Icon,
     Home: Icon,
@@ -151,10 +187,14 @@ jest.mock("lucide-react-native", () => {
     RotateCcw: Icon,
     Settings: Icon,
     Search: Icon,
+    Share: Icon,
     Share2: Icon,
     ShoppingCart: Icon,
     Sparkles: Icon,
+    Smartphone: Icon,
     Trash2: Icon,
+    TriangleAlert: Icon,
+    ShieldCheck: Icon,
     Tag: Icon,
     Users: Icon,
     UserRound: Icon,
