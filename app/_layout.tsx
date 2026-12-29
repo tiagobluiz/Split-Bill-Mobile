@@ -10,6 +10,7 @@ import { PublicSans_700Bold, PublicSans_900Black } from "@expo-google-fonts/publ
 
 import { AppThemeProvider } from "../src/theme/provider";
 import { getBackupRevision, useSplitStore } from "../src/features/split/store";
+import { readReminderGeneration } from "../src/storage/reminderGeneration";
 import { PALETTE } from "../src/theme/palette";
 import { getDefaultTranslationSettings, t, translateWithSettings } from "../src/i18n";
 import { LocalizationProvider } from "../src/i18n/provider";
@@ -55,34 +56,45 @@ function reportBootstrapFailure(error: unknown, attempt: "initial" | "retry") {
 function useNotificationObserver(restoringBackup: boolean, onReminderSignal?: () => Promise<void> | void) {
   const restoreInProgress = useRef(restoringBackup);
   const restoreStartRevision = useRef(getBackupRevision());
-  const pendingReminder = useRef<{ route: string; revision: number } | null>(null);
+  const pendingReminder = useRef<{ route: string; revision: number; generation: unknown } | null>(null);
   if (restoringBackup && !restoreInProgress.current) restoreStartRevision.current = getBackupRevision();
   restoreInProgress.current = restoringBackup;
   useEffect(() => {
     if (restoringBackup || !pendingReminder.current) return;
     const pending = pendingReminder.current;
     pendingReminder.current = null;
-    if (pending.revision === getBackupRevision()) router.push(pending.route);
+    void readReminderGeneration().then((generation) => {
+      if (pending.revision === getBackupRevision() && pending.generation === generation &&
+          !restoreInProgress.current) router.push(pending.route);
+    }).catch(() => undefined);
     void onReminderSignal?.();
   }, [restoringBackup, onReminderSignal]);
   useEffect(() => {
     const reconcileReminders = () => {
       void onReminderSignal?.();
     };
-    const redirectToReminder = (urlCandidate: unknown) => {
-      const targetRoute = normalizeInternalRoute(urlCandidate);
+    const redirectToReminder = async (data?: Record<string, unknown>) => {
+      const targetRoute = normalizeInternalRoute(data?.url);
       if (restoreInProgress.current) {
-        if (targetRoute) pendingReminder.current = { route: targetRoute, revision: restoreStartRevision.current };
+        if (targetRoute) pendingReminder.current = { route: targetRoute, revision: restoreStartRevision.current, generation: data?.reminderGeneration ?? null };
         return;
       }
       if (targetRoute) {
+        const revision = getBackupRevision();
+        const generation = await readReminderGeneration().catch(() => undefined);
+        if (generation === undefined || generation !== (data?.reminderGeneration ?? null) ||
+            revision !== getBackupRevision()) return;
+        if (restoreInProgress.current) {
+          pendingReminder.current = { route: targetRoute, revision, generation };
+          return;
+        }
         router.push(targetRoute);
       }
       reconcileReminders();
     };
 
     void Notifications.getLastNotificationResponseAsync().then((response) => {
-      redirectToReminder(response?.notification.request.content.data?.url);
+      void redirectToReminder(response?.notification.request.content.data);
       if (
         response &&
         typeof Notifications.clearLastNotificationResponseAsync === "function"
@@ -93,7 +105,7 @@ function useNotificationObserver(restoringBackup: boolean, onReminderSignal?: ()
 
     const responseSubscription =
       Notifications.addNotificationResponseReceivedListener((response) => {
-        redirectToReminder(response.notification.request.content.data?.url);
+        void redirectToReminder(response.notification.request.content.data);
       });
     const receivedSubscription =
       typeof Notifications.addNotificationReceivedListener === "function"

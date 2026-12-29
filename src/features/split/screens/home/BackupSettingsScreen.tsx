@@ -66,13 +66,13 @@ import { SplitNoticeModal } from "../shared/modals";
 import { DELETE_UNDO_MS, DeleteUndoBanner } from "../shared/DeleteUndoBanner";
 
 type Confirmation =
-  | { action: "restore"; backup: ParsedBackup; passphrase: string }
-  | { action: "export"; entry: BackupEntry };
+  | { action: "restore"; backup: ParsedBackup; passphrase: string; firstUse?: boolean }
+  | { action: "export"; entry: BackupEntry; firstUse?: never };
 
 type PassphraseRequest =
   | { mode: "create" }
   | { mode: "settings"; schedule?: BackupSchedule }
-  | { mode: "unlock"; unlock: (passphrase: string) => Promise<ParsedBackup> }
+  | { mode: "unlock"; firstUse: boolean; unlock: (passphrase: string) => Promise<ParsedBackup> }
   | { mode: "recovery"; backup: ParsedBackup }
   | { mode: "export"; entry: BackupEntry };
 
@@ -357,7 +357,7 @@ export function BackupSettingsScreen({ onClose }: { onClose: () => void }) {
   }
 
   async function prepareRestore(document: BackupDocument) {
-    const stored = await readBackupPassphrase().catch(() => null);
+    const stored = await readBackupPassphrase();
     if (stored) {
       if (document.protection === "legacy") {
         setConfirmation({
@@ -378,7 +378,7 @@ export function BackupSettingsScreen({ onClose }: { onClose: () => void }) {
     }
     requestPassphrase(
       document.protection === "encrypted"
-        ? { mode: "unlock", unlock: document.unlock }
+        ? { mode: "unlock", firstUse: !stored, unlock: document.unlock }
         : { mode: "recovery", backup: document.backup },
     );
   }
@@ -443,7 +443,10 @@ export function BackupSettingsScreen({ onClose }: { onClose: () => void }) {
             passphraseRequest.mode === "unlock"
               ? await passphraseRequest.unlock(passphrase)
               : passphraseRequest.backup;
-          setConfirmation({ action: "restore", backup, passphrase });
+          setConfirmation({
+            action: "restore", backup, passphrase,
+            firstUse: passphraseRequest.mode === "unlock" && passphraseRequest.firstUse,
+          });
         }
         setPassphraseRequest(null);
       },
@@ -575,9 +578,7 @@ export function BackupSettingsScreen({ onClose }: { onClose: () => void }) {
     }
     void run(
       async () => {
-        const currentPassphrase = await readBackupPassphrase().catch(
-          () => null,
-        );
+        const currentPassphrase = await readBackupPassphrase();
         const { remindersPending } = await restore(
           confirmation.backup,
           currentPassphrase ?? confirmation.passphrase,
@@ -844,6 +845,7 @@ export function BackupSettingsScreen({ onClose }: { onClose: () => void }) {
               confirmation && (
                 <BackupConfirmation
                   action={confirmation.action}
+                  firstUse={confirmation.firstUse}
                   createdAt={
                     confirmation.action === "restore"
                       ? confirmation.backup.createdAt

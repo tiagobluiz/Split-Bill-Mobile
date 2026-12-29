@@ -87,6 +87,23 @@ it("sets a shared passphrase when enabling automatic backups and reuses it for m
   expect(screen.queryByText("Protect your backup")).toBeNull();
 });
 
+it("stops a restore if the device passphrase becomes unreadable after confirmation opens", async () => {
+  await saveBackupPassphrase("current");
+  jest.mocked(backups.pickBackup).mockResolvedValue({
+    protection: "encrypted", unlock: jest.fn().mockResolvedValue(imported),
+  });
+  render(<BackupSettingsScreen onClose={jest.fn()} />);
+  press("Import backup");
+  await screen.findByText("Restore this backup?");
+  const credentials = require("../../backupPreferences") as typeof import("../../backupPreferences");
+  const read = jest.spyOn(credentials, "readBackupPassphrase").mockRejectedValueOnce(new Error("locked"));
+  try {
+    press("Restore backup");
+    await screen.findByText(/Could not restore the backup/);
+    expect(mockRestore).not.toHaveBeenCalled();
+  } finally { read.mockRestore(); }
+});
+
 it("uses the saved passphrase to open backups and asks when it does not match", async () => {
   await saveBackupPassphrase("current");
   const unlock = jest
@@ -153,6 +170,7 @@ it("validates before confirmation, lets the user cancel, and reports a reminder 
   enterPassphrase(passphrase);
   press("Unlock backup");
   await screen.findByText("Your current data will be replaced.");
+  expect(screen.getByText(/protect the recovery copy and future backups/)).toBeTruthy();
   expect(screen.getByText("March 16, 2026")).toBeTruthy();
   expect(
     screen.getByText(/automatically create a recovery backup/),

@@ -123,6 +123,7 @@ jest.mock("./store", () => ({
     5: "overview",
     6: "results",
   },
+  getBackupRevision: jest.fn(() => 0),
   useSplitStore: jest.fn((selector: any) => selector(mockStoreState)),
   getSettlementPreview: jest.fn((record: any) =>
     record
@@ -1085,6 +1086,39 @@ describe("split screens", () => {
       "draft-delete-next",
     );
     jest.useRealTimers();
+  });
+
+  it.each(["timer", "unmount", "replacement"])("ignores a pre-restore deletion on %s", async (path) => {
+    jest.useFakeTimers();
+    mockStoreState.records = [
+      buildRecord({ id: "restored-split", values: { ...buildRecord().values, splitName: "Groceries" } }),
+      buildRecord({ id: "second-split", values: { ...buildRecord().values, splitName: "Dinner" } }),
+    ];
+    const revision = require("./store").getBackupRevision as jest.Mock;
+    revision.mockReturnValue(0);
+    try {
+      const view = render(<HomeScreen />);
+      await act(async () => {});
+      fireEvent(screen.getByLabelText("Open split Groceries"), "longPress");
+      fireEvent.press(screen.getByLabelText("Delete split Groceries"));
+      act(() => jest.advanceTimersByTime(350));
+      expect(screen.getByText("Split deleted")).toBeTruthy();
+      await act(async () => {});
+      revision.mockReturnValue(1);
+      if (path === "timer") act(() => jest.advanceTimersByTime(4000));
+      if (path === "replacement") {
+        fireEvent(screen.getByLabelText("Open split Dinner"), "longPress");
+        fireEvent.press(screen.getByLabelText("Delete split Dinner"));
+        act(() => jest.advanceTimersByTime(350));
+        expect(mockStoreState.removeRecord).not.toHaveBeenCalled();
+      }
+      view.unmount();
+      expect(mockStoreState.removeRecord).not.toHaveBeenCalledWith("restored-split");
+      if (path === "replacement") expect(mockStoreState.removeRecord).toHaveBeenCalledWith("second-split");
+    } finally {
+      revision.mockReturnValue(0);
+      jest.useRealTimers();
+    }
   });
 
   it("commits a queued home deletion after the undo window expires", async () => {

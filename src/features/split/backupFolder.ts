@@ -5,7 +5,11 @@ type FolderModule = {
   currentName(): Promise<string | null>;
   clear(): Promise<void>;
   list(): Promise<Array<{ name: string; size?: number | null; identity?: string | null; modifiedAt?: number | null }>>;
-  save(name: string, sourceUri: string, limit: number): Promise<void>;
+  save(name: string, sourceUri: string, limit: number): Promise<{
+    identity?: string | null;
+    modifiedAt?: number | null;
+    size?: number | null;
+  } | null>;
   copyToCache(
     name: string,
     destinationUri: string,

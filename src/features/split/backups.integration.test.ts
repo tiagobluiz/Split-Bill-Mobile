@@ -227,6 +227,7 @@ describe("portable backups with SQLite and persistent files", () => {
   let scheduledVisible: boolean;
   let folderSaveWait: Promise<void> | null;
   let folderSaveStarted: (() => void) | null;
+  let beforePhotoRead: (() => void) | undefined;
 
   function resolve(...parts: (string | { path: string })[]) {
     const [first, ...rest] = parts;
@@ -285,6 +286,7 @@ describe("portable backups with SQLite and persistent files", () => {
       writeFileSync(this.path, bytes);
     }
     async bytes() {
+      if (this.path.includes("person-photos")) beforePhotoRead?.();
       return Uint8Array.from(readFileSync(this.path));
     }
     move(file: TestFile) {
@@ -326,6 +328,7 @@ describe("portable backups with SQLite and persistent files", () => {
     scheduledVisible = true;
     folderSaveWait = null;
     folderSaveStarted = null;
+    beforePhotoRead = undefined;
     jest.doMock("./backupFolder", () => ({
       backupFolder: {
         choose: async () => {
@@ -354,6 +357,8 @@ describe("portable backups with SQLite and persistent files", () => {
             join(externalFolder, name),
             readFileSync(fileURLToPath(uri)),
           );
+          const info = statSync(join(externalFolder, name));
+          return { identity: `${name}:${info.ino}`, modifiedAt: info.mtimeMs, size: info.size };
         },
         copyToCache: async (name: string, uri: string) =>
           writeFileSync(
@@ -457,12 +462,16 @@ describe("portable backups with SQLite and persistent files", () => {
     native.permission.mockResolvedValue({ granted: true });
     const reminderService =
       require("./backupReminders") as typeof import("./backupReminders");
+    const { readReminderGeneration } = require("../../storage/reminderGeneration") as typeof import("../../storage/reminderGeneration");
+    const generation = await readReminderGeneration();
+    expect(generation).toBeTruthy();
     await expect(
       reminderService.reconcileBackupReminders("pt"),
     ).resolves.toEqual({ pending: false, changed: true });
     expect(native.schedule).toHaveBeenCalledWith(
       expect.objectContaining({
         identifier: expect.stringMatching(/^restore-/),
+        content: expect.objectContaining({ data: expect.objectContaining({ reminderGeneration: generation }) }),
       }),
     );
     await service.createBackup(passphrase);
@@ -971,7 +980,7 @@ describe("portable backups with SQLite and persistent files", () => {
     expect(existsSync(join(externalFolder, entry.name))).toBe(true);
   }, 30000);
 
-  test("automatic cleanup preserves a backup replaced after it was created", async () => {
+  test.each(["oldest", "newest"])("automatic cleanup preserves a replaced %s backup and keeps running", async (position) => {
     await boot();
     const preferences = require("./backupPreferences") as typeof import("./backupPreferences");
     await preferences.saveBackupPassphrase(passphrase);
@@ -984,11 +993,49 @@ describe("portable backups with SQLite and persistent files", () => {
         await service.runAutomaticBackup();
       }
       const entries = (await service.listBackups()).entries.filter((entry) => entry.kind === "automatic");
-      const path = join(externalFolder, entries[entries.length - 1].name);
+      const path = join(externalFolder, entries[position === "oldest" ? entries.length - 1 : 0].name);
       writeFileSync(path, "replacement");
       jest.setSystemTime(new Date("2030-01-04T10:00:00Z"));
-      await expect(service.runAutomaticBackup()).rejects.toThrow("changed");
+      await service.runAutomaticBackup();
+      jest.setSystemTime(new Date("2030-01-05T10:00:00Z"));
+      await service.runAutomaticBackup();
+      expect((await service.listBackups()).entries.filter((entry) => entry.kind === "automatic")).toHaveLength(4);
+      expect((await preferences.readBackupPreferences()).automaticNames).toHaveLength(3);
       expect(readFileSync(path, "utf8")).toBe("replacement");
+    } finally { jest.useRealTimers(); }
+  }, 30000);
+
+  test("reads captured group photos before a concurrent edit removes them", async () => {
+    await boot();
+    const restored = await service.restoreBackup(format.decodeBackup(encode()), passphrase);
+    const uri = restored.participantGroups[0].photoUri!;
+    const path = fileURLToPath(uri);
+    jest.doMock("expo-file-system/legacy", () => ({
+      documentDirectory: pathToFileURL(installation + "/").href,
+      deleteAsync: async (target: string) => rmSync(fileURLToPath(target)),
+    }));
+    const { removeGroupPhoto } = require("./groupPhotos") as typeof import("./groupPhotos");
+    let removal!: Promise<void>;
+    beforePhotoRead = () => {
+      removal = removeGroupPhoto(uri);
+    };
+    await service.createBackup(passphrase);
+    await removal;
+    jest.dontMock("expo-file-system/legacy");
+    expect(existsSync(path)).toBe(false);
+    const entry = (await service.listBackups()).entries.find((item) => item.kind === "manual")!;
+    expect((await unlock(await service.openBackup(entry))).photos.size).toBe(1);
+  }, 30000);
+
+  test("allows a pending reminder to expire while saving the recovery copy", async () => {
+    await boot();
+    await service.restoreBackup(format.decodeBackup(encode()), passphrase);
+    await service.chooseBackupFolder();
+    jest.useFakeTimers();
+    try {
+      jest.setSystemTime(Date.parse(scheduledForIso) - 1000);
+      folderSaveStarted = () => jest.setSystemTime(Date.parse(scheduledForIso) + 1000);
+      await expect(service.restoreBackup(format.decodeBackup(encode()), passphrase)).resolves.toBeDefined();
     } finally { jest.useRealTimers(); }
   }, 30000);
 

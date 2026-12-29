@@ -97,7 +97,9 @@ class BackupFolderModule : Module() {
         }
         check(count == source.length())
         published = requireNotNull(DocumentsContract.renameDocument(resolver, temporary, name))
-        check(entries(folder).any { it.uri == published && it.name == name && (it.size == null || it.size == count) })
+        val saved = entries(folder).single { it.uri == published && it.name == name }
+        check(saved.size == null || saved.size == count)
+        mapOf("identity" to saved.uri.toString(), "modifiedAt" to saved.modifiedAt, "size" to saved.size)
       } catch (error: Exception) {
         runCatching { DocumentsContract.deleteDocument(resolver, published ?: temporary) }
         throw error

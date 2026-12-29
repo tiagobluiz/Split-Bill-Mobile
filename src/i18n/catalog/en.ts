@@ -217,6 +217,7 @@ const enPlain = {
   "settings.backup.deleted": "Backup deleted",
   "settings.backup.replaceWarning": "Your current data will be replaced.",
   "settings.backup.recoveryDescription": "Split Bill will automatically create a recovery backup before restoring.",
+  "settings.backup.recoveryFirstUse": "Split Bill will automatically create a recovery backup of your current data. This passphrase will protect the recovery copy and future backups. You can change it in Settings.",
   "settings.backup.exportWarning": "A passphrase is required to open this backup.",
   "settings.backup.privateData": "The exported file is encrypted, including split details and photos.",
   "settings.backup.passphrase.input": "Backup passphrase",

@@ -179,6 +179,7 @@ jest.mock("./store", () => ({
     5: "overview",
     6: "results",
   },
+  getBackupRevision: () => 0,
   useSplitStore: jest.fn((selector: any) => selector(mockStoreState)),
   getSettlementPreview: jest.fn((record: any) =>
     record

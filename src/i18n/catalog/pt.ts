@@ -182,6 +182,7 @@ const ptPlain: Record<TranslationKey, string> = {
   "settings.backup.deleted": "Cópia de segurança eliminada",
   "settings.backup.replaceWarning": "Os teus dados atuais serão substituídos.",
   "settings.backup.recoveryDescription": "O Split Bill vai criar automaticamente uma cópia de recuperação antes de restaurar.",
+  "settings.backup.recoveryFirstUse": "O Split Bill vai criar uma cópia de recuperação dos teus dados atuais. Esta palavra-passe vai proteger a cópia de recuperação e as próximas cópias. Podes alterá-la nas Definições.",
   "settings.backup.exportWarning": "É necessária uma palavra-passe para abrir esta cópia.",
   "settings.backup.privateData": "O ficheiro exportado é encriptado, incluindo os detalhes das divisões e as fotografias.",
   "settings.backup.passphrase.input": "Palavra-passe da cópia",

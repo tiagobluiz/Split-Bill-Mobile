@@ -58,17 +58,20 @@ public final class BackupFolderModule: Module {
       }
     }
 
-    AsyncFunction("save") { (name: String, sourceUri: URL, limit: Int) in
+    AsyncFunction("save") { (name: String, sourceUri: URL, limit: Int) -> [String: Any] in
       let source = try self.cacheFile(sourceUri)
       let size = try self.regularFile(source).fileSize ?? 0
       guard size > 0, size <= limit, self.isArchiveName(name) else { throw FolderError.invalidFile }
-      try self.withFolder { folder in
+      return try self.withFolder { folder in
         try self.coordinated(folder, writing: true) { directory in
           let destination = directory.appendingPathComponent(name)
           let pending = directory.appendingPathComponent(".\(UUID().uuidString).partial")
           defer { try? self.files.removeItem(at: pending) }
           try self.files.copyItem(at: source, to: pending)
           try self.files.moveItem(at: pending, to: destination)
+          guard let info = try? self.regularFile(destination), let identifier = info.fileResourceIdentifier,
+            let modified = info.contentModificationDate, info.fileSize == size else { return [:] }
+          return ["identity": String(describing: identifier), "modifiedAt": modified.timeIntervalSince1970 * 1000, "size": size]
         }
       }
     }

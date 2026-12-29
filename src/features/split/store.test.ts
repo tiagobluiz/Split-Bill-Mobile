@@ -19,6 +19,7 @@ function settingsFixture(view: Partial<SplitSettingsView>) {
 }
 
 type LoadedStore = {
+  restoredReminders: jest.Mock;
   membershipMocks: { listRecordIdsForPerson: jest.Mock; listLegacyRecordIdsForPerson: jest.Mock; listPersonNameConflicts: jest.Mock };
   storeModule: typeof import("./store");
   storageMocks: {
@@ -368,6 +369,8 @@ async function loadStore(options?: {
     ...actualDomain,
     ...domainMocks,
   }));
+  const restoredReminders = jest.fn(async () => ({ pending: false, changed: false }));
+  jest.doMock("./backupReminders", () => ({ reconcileBackupReminders: restoredReminders }));
   jest.doMock("./reminders", () => ({
     ...jest.requireActual("./reminders"),
     ...reminderMocks,
@@ -381,6 +384,7 @@ async function loadStore(options?: {
 
   return {
     storeModule: storeModule!,
+    restoredReminders,
     storageMocks,
     membershipMocks,
     domainMocks,
@@ -629,6 +633,36 @@ describe("split store", () => {
     expect(storageMocks.saveRecord).toHaveBeenCalledTimes(1);
     expect(storageMocks.saveRecord).toHaveBeenCalledWith(updated);
     expect(storeModule.useSplitStore.getState().records.find((record) => record.id === "second")).toBe(second);
+  });
+
+  it.each(["active", "by ID"])("preserves restored reminder IDs when editing a loaded split %s", async (edit) => {
+    const record = createRecord({ id: "restored" });
+    const refreshed = { ...record, reminderState: {
+      participantDebtReminders: {},
+      splitReminder: {
+        notificationId: "restored-id",
+        scheduledForIso: "2099-01-01T10:00:00Z",
+        createdAt: record.createdAt,
+        updatedAt: record.updatedAt,
+      },
+    } };
+    const { storeModule, storageMocks, restoredReminders } = await loadReadyStore({ record, recordById: refreshed });
+    const started = createDeferred();
+    const scheduled = createDeferred();
+    restoredReminders.mockImplementationOnce(async () => {
+      started.resolve();
+      await scheduled.promise;
+      return { changed: true, pending: false };
+    });
+    const state = storeModule.useSplitStore.getState();
+    const reconciling = state.reconcileReminders();
+    await started.promise;
+    const editing = edit === "active" ? state.setStep(2) : state.markCompleted(record.id);
+    expect(storageMocks.saveRecord).not.toHaveBeenCalled();
+    scheduled.resolve();
+    await Promise.all([reconciling, editing]);
+    expect(storageMocks.saveRecord.mock.calls.at(-1)?.[0].reminderState.splitReminder.notificationId).toBe("restored-id");
+    expect(storeModule.useSplitStore.getState().records[0].reminderState?.splitReminder?.notificationId).toBe("restored-id");
   });
 
   it("retries reminder reconciliation without overwriting a concurrent edit", async () => {

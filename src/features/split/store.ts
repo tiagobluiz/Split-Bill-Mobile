@@ -662,6 +662,7 @@ async function withActiveRecord(
   mutator: (record: DraftRecord) => DraftRecord,
   recordId?: string,
 ) {
+  if (restoringReminderJobs) await waitForReminderReconciliation();
   const mutation = getActiveRecordMutation(get, mutator, recordId);
   if (!mutation) {
     return null;
@@ -683,6 +684,7 @@ async function withOptimisticActiveRecord(
   mutator: (record: DraftRecord) => DraftRecord,
   recordId?: string,
 ) {
+  if (restoringReminderJobs) await waitForReminderReconciliation();
   const mutation = getActiveRecordMutation(get, mutator, recordId);
   if (!mutation) {
     return null;
@@ -710,6 +712,7 @@ async function withRecordById(
   mutator: (record: DraftRecord) => DraftRecord,
 ) {
   if (get().restoringBackup) throw new Error("Backup restore in progress");
+  if (restoringReminderJobs) await waitForReminderReconciliation();
   const existing = get().records.find((record) => record.id === recordId);
   if (!existing) {
     return null;
@@ -739,6 +742,7 @@ let storeWriteQueue = Promise.resolve();
 let bootstrapPromise: Promise<void> | null = null;
 let reminderReconciliationPromise: Promise<void> | null = null;
 let reminderReconciliationRevision = 0;
+let restoringReminderJobs = false;
 let ownerNameRevision = 0;
 let backupRevision = 0;
 export const getBackupRevision = () => backupRevision;
@@ -1227,6 +1231,7 @@ export const useSplitStore = create<SplitStore>((set, get) => ({
     });
   },
   async addParticipantsFromGroup(groupId, personIds, recordId) {
+    if (restoringReminderJobs) await waitForReminderReconciliation();
     const { participantGroups: groups, people } = get();
     const group = groups.find((entry) => entry.id === groupId);
     if (!group) {
@@ -1363,6 +1368,7 @@ export const useSplitStore = create<SplitStore>((set, get) => ({
     );
   },
   async updateParticipants(participants, recordId) {
+    if (restoringReminderJobs) await waitForReminderReconciliation();
     const target = recordId ? get().records.find((record) => record.id === recordId) : get().getActiveRecord();
     if (!target) return;
     const currentParticipants = target.values.participants;
@@ -2045,6 +2051,8 @@ export const useSplitStore = create<SplitStore>((set, get) => ({
     if (retry) await new Promise<void>((resolve) => setTimeout(resolve, 50));
     } while (retry && get().ready && !get().restoringBackup);
     if (get().restoringBackup) return;
+    // Hold full-record edits until the restored native IDs are in the loaded records.
+    restoringReminderJobs = true;
     const snapshot = get().records;
     const restored = await reconcileBackupReminders(get().settings.language);
     if (restored.changed) {
@@ -2053,7 +2061,7 @@ export const useSplitStore = create<SplitStore>((set, get) => ({
       notifyArchiveChange({ type: "metadata" });
     }
     })();
-    try { await reminderReconciliationPromise; } finally { reminderReconciliationPromise = null; }
+    try { await reminderReconciliationPromise; } finally { restoringReminderJobs = false; reminderReconciliationPromise = null; }
   },
   async markCompleted(recordId) {
     const mutate = (record: DraftRecord) =>

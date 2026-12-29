@@ -6,11 +6,13 @@ import { FONTS, PALETTE } from "../../../../theme/palette";
 
 export function BackupConfirmation({
   action,
+  firstUse,
   createdAt,
   onConfirm,
   onCancel,
 }: {
   action: "restore" | "export";
+  firstUse?: boolean;
   createdAt: string;
   onConfirm: () => void;
   onCancel: () => void;
@@ -53,7 +55,7 @@ export function BackupConfirmation({
           <Text style={styles.detail}>
             {t(
               restoring
-                ? "settings.backup.recoveryDescription"
+                ? firstUse ? "settings.backup.recoveryFirstUse" : "settings.backup.recoveryDescription"
                 : "settings.backup.privateData",
             )}
           </Text>

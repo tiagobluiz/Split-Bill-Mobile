@@ -1,5 +1,6 @@
 import { Platform } from "react-native";
 import * as Notifications from "expo-notifications";
+import { readReminderGeneration } from "../../storage/reminderGeneration";
 import {
   translateWithSettings,
   type TranslationSettings,
@@ -196,6 +197,7 @@ export async function scheduleReminder(input: ReminderScheduleInput) {
 
   await ensureReminderChannel();
   const content = buildReminderContent(input);
+  const generation = await readReminderGeneration();
   const notificationId = await Notifications.scheduleNotificationAsync({
     ...(input.identifier ? { identifier: input.identifier } : {}),
     content: {
@@ -203,6 +205,7 @@ export async function scheduleReminder(input: ReminderScheduleInput) {
       body: content.body,
       data: {
         url: input.url,
+        reminderGeneration: generation,
         draftId: input.draftId,
         participantId: input.participantId,
         target: input.target,

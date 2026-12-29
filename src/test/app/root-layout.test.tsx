@@ -4,6 +4,10 @@ const mockUseFonts = jest.fn();
 const mockListeners = new Set<() => void>();
 const mockRouterPush = jest.fn();
 let mockBackupRevision = 0;
+const mockReadGeneration = jest.fn(async (): Promise<string | null> => null);
+jest.mock("../../storage/reminderGeneration", () => ({
+  readReminderGeneration: () => mockReadGeneration(),
+}));
 const mockRecordError = jest.fn();
 const mockStack = jest.fn((_props: any) => {
   const { Text } = require("react-native");
@@ -119,6 +123,7 @@ describe("root layout", () => {
     mockStoreState.ready = false;
     mockStoreState.restoringBackup = false;
     mockBackupRevision = 0;
+    mockReadGeneration.mockResolvedValue(null);
     mockStoreState.bootstrap.mockReset();
     mockStoreState.bootstrap.mockImplementation(async () => undefined);
   });
@@ -185,6 +190,23 @@ describe("root layout", () => {
     });
     if (succeeds) expect(mockRouterPush).not.toHaveBeenCalled();
     else await waitFor(() => expect(mockRouterPush).toHaveBeenCalledWith("/split/draft-1/results"));
+  });
+
+  it("ignores a prior installation's notification after relaunch with the same split ID", async () => {
+    mockStoreState.ready = true;
+    mockUseFonts.mockReturnValue([true]);
+    mockReadGeneration.mockResolvedValue("current");
+    mockGetLastNotificationResponseAsync.mockResolvedValue({
+      notification: { request: { content: { data: { url: "/split/draft-1/results" } } } },
+    });
+    render(<RootLayout />);
+    await waitFor(() => expect(mockReadGeneration).toHaveBeenCalled());
+    expect(mockRouterPush).not.toHaveBeenCalled();
+    const listener = mockAddNotificationResponseReceivedListener.mock.calls[0][0];
+    await act(async () => listener({ notification: { request: { content: {
+      data: { url: "/split/draft-1/results", reminderGeneration: "current" },
+    } } } }));
+    expect(mockRouterPush).toHaveBeenCalledTimes(1);
   });
 
   it("normalizes absolute notification urls into internal routes", async () => {

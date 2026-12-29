@@ -16,7 +16,7 @@ import {
   trackSplitTagsUsed,
 } from "../../../../lib/telemetry";
 import { useTranslation } from "../../../../i18n/provider";
-import { useSplitStore } from "../../store";
+import { getBackupRevision, useSplitStore } from "../../store";
 import { HomeTabBar, type HomeTabKey } from "../shared/homeParts";
 import { HomeHomeTabContent } from "./HomeHomeTabContent";
 import { HomeGroupsTabContent } from "./HomeGroupsTabContent";
@@ -48,6 +48,7 @@ import {
 } from "../../tags";
 
 
+type PendingRecordDelete = RecordActionTarget & { revision: number };
 type SplitReminderUndoItem = { recordId: string; scheduledForIso: string };
 
 export function HomeScreenView() {
@@ -112,9 +113,11 @@ export function HomeScreenView() {
   if (activeTab === "splits") splitsVisited.current = true;
   const [ownerProfileEditRequest, setOwnerProfileEditRequest] = useState(0);
   const [ownerProfileEditorActive, setOwnerProfileEditorActive] = useState(false);
-  const [pendingDelete, setPendingDelete] = useState<RecordActionTarget | null>(
+  const revision = useSplitStore(() => getBackupRevision());
+  const [queuedDelete, setPendingDelete] = useState<PendingRecordDelete | null>(
     null,
   );
+  const pendingDelete = queuedDelete?.revision === revision ? queuedDelete : null;
   const [selectedRecordActionTarget, setSelectedRecordActionTarget] =
     useState<RecordActionTarget | null>(null);
   const [activityStateFilter, setActivityStateFilter] =
@@ -155,7 +158,7 @@ export function HomeScreenView() {
   const [isCreatingSplit, setIsCreatingSplit] = useState(false);
   const creatingSplitRef = useRef(false);
   const deleteTimeoutRef = useRef<any>(null);
-  const pendingDeleteRef = useRef<RecordActionTarget | null>(null);
+  const pendingDeleteRef = useRef<PendingRecordDelete | null>(null);
   const homeFocusedRef = useRef(false);
   const actionRequestRef = useRef(0);
 
@@ -272,21 +275,21 @@ export function HomeScreenView() {
   );
   const quickEditRecord = records.find((record) => record.id === quickEditRecordId);
 
-  const commitPendingDelete = async (nextPending: RecordActionTarget) => {
+  const commitPendingDelete = async (nextPending: PendingRecordDelete) => {
     clearTimeout(deleteTimeoutRef.current);
     deleteTimeoutRef.current = null;
     try {
-      await removeRecord(nextPending.id);
+      if (nextPending.revision === getBackupRevision()) await removeRecord(nextPending.id);
     } catch {
       Alert.alert(t("home.deleteSplitFailed"), t("common.tryAgain"));
     }
     setPendingDelete((current) =>
-      current?.id === nextPending.id ? null : current,
+      current === nextPending ? null : current,
     );
   };
 
   const queueDelete = (recordId: string, title: string) => {
-    if (pendingDelete?.id && pendingDelete.id !== recordId) {
+    if (pendingDelete?.id && pendingDelete.id !== recordId && pendingDelete.revision === getBackupRevision()) {
       void removeRecord(pendingDelete.id).catch(() => Alert.alert(t("home.deleteSplitFailed"), t("common.tryAgain")));
     }
 
@@ -294,7 +297,7 @@ export function HomeScreenView() {
       clearTimeout(deleteTimeoutRef.current);
     }
 
-    const nextPending = { id: recordId, title };
+    const nextPending = { id: recordId, title, revision: getBackupRevision() };
     setPendingDelete(nextPending);
     deleteTimeoutRef.current = setTimeout(() => {
       void commitPendingDelete(nextPending);
@@ -312,7 +315,7 @@ export function HomeScreenView() {
         clearTimeout(deleteTimeoutRef.current);
         deleteTimeoutRef.current = null;
       }
-      if (pendingDeleteOnUnmount) {
+      if (pendingDeleteOnUnmount && pendingDeleteOnUnmount.revision === getBackupRevision()) {
         void removeRecord(pendingDeleteOnUnmount.id).catch(() => Alert.alert(t("home.deleteSplitFailed"), t("common.tryAgain")));
       }
     };

@@ -1,5 +1,7 @@
 import { Directory, File, Paths } from "expo-file-system";
 import * as Sharing from "expo-sharing";
+import { CryptoDigestAlgorithm, digest } from "expo-crypto";
+import { protectBackupPhotos } from "./backupPhotoReads";
 
 import { createId } from "../../domain";
 import {
@@ -150,14 +152,17 @@ async function savePackage(
   const name = `split-bill-${backup.kind}-${timestamp}-${createId()}.splitbill`;
   const folder = backupFolder;
   if (folder && (await folder.currentName())) {
-    await withCacheFile(name, async (file) => {
+    const saved = await withCacheFile(name, async (file) => {
       file.create();
       file.write(bytes);
       if (file.size !== bytes.length)
         throw new Error("Incomplete backup write");
-      await folder.save(name, file.uri, MAX_BACKUP_BYTES);
+      return folder.save(name, file.uri, MAX_BACKUP_BYTES);
     });
-    return `folder:${name}`;
+    const revision = saved?.identity && typeof saved.modifiedAt === "number" && saved.size === bytes.length
+      ? { identity: saved.identity, modifiedAt: saved.modifiedAt, size: saved.size }
+      : undefined;
+    return { name: `folder:${name}`, revision };
   }
   const directory = historyDirectory();
   directory.create({ idempotent: true, intermediates: true });
@@ -168,7 +173,7 @@ async function savePackage(
     if (pending.size !== bytes.length)
       throw new Error("Incomplete backup write");
     pending.move(historyFile(name));
-    return `local:${name}`;
+    return { name: `local:${name}`, revision: undefined };
   } catch (error) {
     removeFile(pending);
     throw error;
@@ -227,6 +232,7 @@ async function packageSource(
   pendingReminders: Awaited<ReturnType<typeof readPendingBackupReminders>>,
 ) {
   const photos = new Map<string, Uint8Array>();
+  const photoIndex = new Map<string, string[]>();
   const paths = new Map<string, string>();
   let photoBytes = 0;
   const attach = async (
@@ -238,7 +244,10 @@ async function packageSource(
     const previous = paths.get(resolved);
     if (previous) return previous;
     const bytes = await readPhoto(resolved, MAX_BACKUP_BYTES);
-    for (const [path, saved] of photos) {
+    const fingerprint = new Uint8Array(await digest(CryptoDigestAlgorithm.SHA256, bytes as Uint8Array<ArrayBuffer>)).join(",");
+    const candidates = photoIndex.get(fingerprint) ?? [];
+    for (const path of candidates) {
+      const saved = photos.get(path)!;
       if (saved.length === bytes.length && saved.every((value, index) => value === bytes[index])) {
         paths.set(resolved, path);
         return path;
@@ -251,6 +260,8 @@ async function packageSource(
     const path = `photos/${photos.size + 1}.${extension}`;
     paths.set(resolved, path);
     photos.set(path, bytes);
+    candidates.push(path);
+    photoIndex.set(fingerprint, candidates);
     return path;
   };
   const people = [];
@@ -303,14 +314,22 @@ async function packageSource(
 }
 
 async function writeBackup(passphrase: string, kind: "manual" | "automatic") {
-  const { source, reminders } = await captureBackupSource();
-  return savePackage(await packageSource(source, kind, reminders), passphrase);
+  const { archive } = await capturePackage(kind);
+  return savePackage(archive, passphrase);
 }
 
-function captureBackupSource() {
+function capturePackage(kind: BackupKind, cutoff = Date.now()) {
+  return protectBackupPhotos(async () => {
+    const snapshot = await captureBackupSource(cutoff);
+    const archive = await packageSource(snapshot.source, kind, snapshot.reminders);
+    return { snapshot, archive };
+  });
+}
+
+function captureBackupSource(cutoff = Date.now()) {
   return withNonRetryingDatabaseTransaction(async (db) => ({
     source: await readBackupSource(db),
-    reminders: await readPendingBackupReminders(db),
+    reminders: await readPendingBackupReminders(db, cutoff),
   }));
 }
 
@@ -365,15 +384,20 @@ async function cleanAutomaticBackups() {
     if (history.folderUnavailable)
       throw new Error("Backup folder is unavailable");
     const owned = new Set(preferences.automaticNames);
-    const obsolete = history.entries
-      .filter((entry) => entry.kind === "automatic" && owned.has(`${entry.location}:${entry.name}`))
-      .slice(preferences.retention);
     const revisions = { ...preferences.automaticRevisions };
-    for (const entry of obsolete) {
+    let retained = 0;
+    for (const entry of history.entries) {
+      if (entry.kind !== "automatic") continue;
       const key = `${entry.location}:${entry.name}`;
-      if (entry.location === "folder" && (!entry.revision || JSON.stringify(entry.revision) !== JSON.stringify(revisions[key])))
-        throw new Error("Backup has changed or its identity is unavailable");
-      await deleteBackup(entry);
+      if (!owned.has(key)) continue;
+      const expected = revisions[key];
+      const matches = entry.location === "local" || (entry.revision && expected &&
+        entry.revision.identity === expected.identity &&
+        entry.revision.modifiedAt === expected.modifiedAt &&
+        entry.revision.size === expected.size);
+      // A replacement belongs to the folder owner, even if it kept the old name.
+      if (matches && retained++ < preferences.retention) continue;
+      if (matches) await deleteBackup(entry);
       owned.delete(key);
       delete revisions[key];
     }
@@ -387,24 +411,24 @@ export function runAutomaticBackup() {
     const settings = await readBackupPreferences();
     if (settings.schedule === "off") return;
     try {
-      await cleanAutomaticBackups();
+      // A refused deletion must never prevent the next due recovery point.
+      if (!isAutomaticBackupDue(settings.schedule, settings.lastSuccess, Date.now())) {
+        await cleanAutomaticBackups();
+        return;
+      }
       const history = await listBackups();
       if (history.folderUnavailable)
         throw new Error("Backup folder is unavailable");
-      if (!isAutomaticBackupDue(settings.schedule, settings.lastSuccess, Date.now()))
-        return;
       const passphrase = await readBackupPassphrase();
       if (!passphrase) throw new Error("Backup passphrase is unavailable");
-      const name = await writeBackup(passphrase, "automatic");
+      const { name, revision } = await writeBackup(passphrase, "automatic");
       const current = await readBackupPreferences();
-      const historyAfterSave = await listBackups();
-      const saved = historyAfterSave.entries.find((entry) => `${entry.location}:${entry.name}` === name);
       await updateBackupPreferences({
         lastSuccess: new Date().toISOString(),
         lastError: false,
         cleanupPending: true,
         automaticNames: [...current.automaticNames, name],
-        automaticRevisions: { ...current.automaticRevisions, ...(saved?.revision ? { [name]: saved.revision } : {}) },
+        automaticRevisions: { ...current.automaticRevisions, ...(revision ? { [name]: revision } : {}) },
       });
       await cleanAutomaticBackups();
     } catch (error) {
@@ -635,15 +659,16 @@ export function restoreBackup(backup: ParsedBackup, passphrase: string) {
 
 async function restoreBackupSerialized(backup: ParsedBackup, passphrase: string) {
   const staged: File[] = [];
-  const snapshot = await captureBackupSource();
-  try {
-    await savePackage(await packageSource(snapshot.source, "recovery", snapshot.reminders), passphrase);
-  } catch (cause) {
-    throw new BackupError("recovery", { cause });
-  }
+  const cutoff = Date.now();
+  const snapshot = await capturePackage("recovery", cutoff)
+    .then(async ({ snapshot, archive }) => {
+      await savePackage(archive, passphrase);
+      return snapshot;
+    })
+    .catch((cause) => { throw new BackupError("recovery", { cause }); });
   // Verify that the recovery snapshot still matches before replacing data.
   const result = await withNonRetryingDatabaseTransaction(async (db) => {
-    const current = { source: await readBackupSource(db), reminders: await readPendingBackupReminders(db) };
+    const current = { source: await readBackupSource(db), reminders: await readPendingBackupReminders(db, cutoff) };
     if (!sameSnapshot(snapshot, current)) throw new BackupError("recovery");
     const source = current.source;
     const data = stagePhotos(backup, staged);

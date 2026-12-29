@@ -2,6 +2,7 @@ import type { SQLiteDatabase } from "expo-sqlite";
 import { getAllScheduledNotificationsAsync, getPermissionsAsync, PermissionStatus } from "expo-notifications";
 
 import { createId } from "../../domain";
+import { resetReminderGeneration } from "../../storage/reminderGeneration";
 import {
   withAppDatabaseRetry,
   withNonRetryingDatabaseTransaction,
@@ -60,13 +61,13 @@ async function readJobs(db: SQLiteDatabase) {
     : [];
 }
 
-export async function readPendingBackupReminders(db: SQLiteDatabase) {
+export async function readPendingBackupReminders(db: SQLiteDatabase, cutoff: number) {
   const reminders = new Map<string, PortableReminders>();
   for (const { payload } of await readJobs(db)) {
     const job = JSON.parse(payload) as Job;
     if (
       job.action !== "schedule" ||
-      Date.parse(job.reminder.scheduledForIso) <= Date.now()
+      Date.parse(job.reminder.scheduledForIso) <= cutoff
     )
       continue;
     const record: PortableReminders = reminders.get(job.splitId) ?? {
@@ -94,6 +95,7 @@ export async function queueRestoredReminders(
     ))
       cancelledIds.add(reminder.notificationId);
   }
+  await resetReminderGeneration(db);
   const jobs: Job[] = [...cancelledIds].map((id) => ({ action: "cancel", id }));
   for (const { id: splitId, reminders } of data.records) {
     if (reminders.splitReminder)
