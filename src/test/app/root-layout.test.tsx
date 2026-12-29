@@ -192,6 +192,48 @@ describe("root layout", () => {
     else await waitFor(() => expect(mockRouterPush).toHaveBeenCalledWith("/split/draft-1/results"));
   });
 
+  it.each(["unchanged", "new revision", "new generation", "unmount", "foreground"])(
+    "retries a failed reminder read after restore and validates the tap (%s)",
+    async (outcome) => {
+      jest.useFakeTimers();
+      const { AppState } = require("react-native") as typeof import("react-native");
+      const alreadyMocked = jest.isMockFunction(AppState.addEventListener);
+      const subscriptions = jest.spyOn(AppState, "addEventListener");
+      try {
+        mockStoreState.ready = true;
+        mockStoreState.restoringBackup = true;
+        mockUseFonts.mockReturnValue([true]);
+        mockReadGeneration.mockRejectedValueOnce(new Error("Database busy"));
+        if (outcome === "foreground") mockReadGeneration.mockRejectedValueOnce(new Error("Still busy"));
+        const view = render(<RootLayout />);
+        const listener = mockAddNotificationResponseReceivedListener.mock.calls[0][0];
+        act(() => listener({ notification: { request: { content: { data: { url: "/split/draft-1/results" } } } } }));
+        await act(async () => {
+          mockStoreState.restoringBackup = false;
+          notifyStore();
+        });
+        expect(mockReadGeneration).toHaveBeenCalledTimes(1);
+        expect(mockRouterPush).not.toHaveBeenCalled();
+        if (outcome === "new revision") mockBackupRevision++;
+        if (outcome === "new generation") mockReadGeneration.mockResolvedValue("replacement");
+        if (outcome === "unmount") view.unmount();
+        await act(async () => { jest.advanceTimersByTime(1000); });
+        if (outcome === "foreground") {
+          expect(mockRouterPush).not.toHaveBeenCalled();
+          const resume = subscriptions.mock.calls.at(-1)![1] as (state: "active") => void;
+          await act(async () => { resume("active"); });
+        }
+        const valid = outcome === "unchanged" || outcome === "foreground";
+        expect(mockRouterPush).toHaveBeenCalledTimes(valid ? 1 : 0);
+        if (valid) expect(mockRouterPush).toHaveBeenCalledWith("/split/draft-1/results");
+        if (outcome === "unmount") expect(mockReadGeneration).toHaveBeenCalledTimes(1);
+      } finally {
+        if (!alreadyMocked) subscriptions.mockRestore();
+        jest.useRealTimers();
+      }
+    },
+  );
+
   it.each(["unchanged", "new revision", "new generation"])(
     "revalidates a queued tap after a second restore interrupts the first read (%s)",
     async (outcome) => {

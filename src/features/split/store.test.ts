@@ -193,7 +193,11 @@ async function loadStore(options?: {
     ),
     saveRecord: jest.fn(async (_record?: any) => undefined),
     removeSplitTagAndUpdateSettings: jest.fn(async () => undefined),
-    deleteRecord: jest.fn(async () => undefined),
+    deleteRecord: jest.fn(async (id: string) =>
+      options?.recordById?.id === id
+        ? options.recordById
+        : options?.listRecords?.find((record) => record.id === id) ?? null,
+    ),
     initializeSettingsStorage: jest.fn(async () => undefined),
     getAppSettings: jest.fn(async () => fixture.settings),
     saveAppSettings: jest.fn(async (_settings?: any) => undefined),
@@ -1650,7 +1654,7 @@ describe("split store", () => {
     );
   });
 
-  it("cancels the notification scheduled during a concurrent split deletion", async () => {
+  it.each([false, true])("cancels the persisted notification during deletion (cache refresh failed: %s)", async (refreshFails) => {
     const record = createRecord({ id: "deleting" });
     const refreshed = {
       ...record,
@@ -1666,6 +1670,7 @@ describe("split store", () => {
     };
     const { storeModule, storageMocks, reminderMocks, restoredReminders } =
       await loadReadyStore({ record, recordById: refreshed });
+    if (refreshFails) storageMocks.getRecordById.mockRejectedValueOnce(new Error("refresh failed"));
     const started = createDeferred();
     const scheduled = createDeferred();
     restoredReminders.mockImplementationOnce(async () => {
@@ -1681,7 +1686,9 @@ describe("split store", () => {
     await Promise.resolve();
     expect(storageMocks.deleteRecord).not.toHaveBeenCalled();
     scheduled.resolve();
-    await Promise.all([reconciling, deleting]);
+    if (refreshFails) await expect(reconciling).rejects.toThrow("refresh failed");
+    else await reconciling;
+    await deleting;
     expect(storageMocks.deleteRecord).toHaveBeenCalledWith(record.id);
     expect(reminderMocks.cancelReminderState).toHaveBeenCalledWith(refreshed.reminderState);
     expect(storeModule.useSplitStore.getState().records).toHaveLength(0);
@@ -1692,7 +1699,7 @@ describe("split store", () => {
     const { storeModule, storageMocks, reminderMocks } = await loadStore({ recordById: archived });
     storeModule.useSplitStore.setState({ ready: true, records: [], activeRecordId: null });
     await storeModule.useSplitStore.getState().removeRecord("archived");
-    expect(storageMocks.getRecordById).toHaveBeenCalledWith("archived");
+    expect(storageMocks.getRecordById).not.toHaveBeenCalled();
     expect(reminderMocks.cancelReminderState).toHaveBeenCalledWith(archived.reminderState);
     expect(storageMocks.deleteRecord).toHaveBeenCalledWith("archived");
   });

@@ -35,6 +35,16 @@ describe("records storage", () => {
     };
   }
 
+  it("keeps the record when the persisted payload cannot be read before deletion", async () => {
+    const { database, recordsModule } = await loadModule();
+    database.getFirstAsync.mockRejectedValueOnce(new Error("read failed"));
+    await expect(recordsModule.deleteRecord("draft-1")).rejects.toThrow("read failed");
+    expect(database.runAsync).not.toHaveBeenCalledWith(
+      expect.stringContaining("DELETE FROM split_records"), expect.anything(),
+    );
+    expect(database.execAsync).toHaveBeenCalledWith("ROLLBACK");
+  });
+
   it("initializes, lists, loads, saves, and deletes records through one cached database connection", async () => {
     const row = {
       id: "draft-1",

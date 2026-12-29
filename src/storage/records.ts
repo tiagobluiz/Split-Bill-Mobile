@@ -215,14 +215,16 @@ export async function readRecords(db: SQLiteDatabase) {
   return rows.map(mapRow).filter((row): row is DraftRecord => Boolean(row));
 }
 
-export async function getRecordById(id: string) {
-  const row = await withAppDatabaseRetry((db) =>
-    db.getFirstAsync<DatabaseRow>(
-      "SELECT id, status, step, payload, created_at, updated_at, completed_at FROM split_records WHERE id = ?",
-      [id]
-    )
+async function readRecordById(db: SQLiteDatabase, id: string) {
+  const row = await db.getFirstAsync<DatabaseRow>(
+    "SELECT id, status, step, payload, created_at, updated_at, completed_at FROM split_records WHERE id = ?",
+    [id],
   );
   return row ? mapRow(row) : null;
+}
+
+export function getRecordById(id: string) {
+  return withAppDatabaseRetry((db) => readRecordById(db, id));
 }
 
 /** Load only the records in a visible or background-processing batch. */
@@ -618,7 +620,11 @@ export async function saveParticipantGroup(
 }
 
 export async function deleteRecord(id: string) {
-  await withDatabaseTransaction(async (tx) => {
+  return withDatabaseTransaction(async (tx) => {
+    // A restore job may have persisted new notification IDs even if the cache refresh failed.
+    const record = await readRecordById(tx, id);
+    if (!record) return null;
     await tx.runAsync("DELETE FROM split_records WHERE id = ?", [id]);
+    return record;
   });
 }

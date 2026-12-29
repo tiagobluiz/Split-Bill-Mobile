@@ -63,16 +63,40 @@ function useNotificationObserver(restoringBackup: boolean, onReminderSignal?: ()
     if (restoringBackup || !pendingReminder.current) return;
     const pending = pendingReminder.current;
     let active = true;
-    void readReminderGeneration().then((generation) => {
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let retryOnActive: ReturnType<typeof AppState.addEventListener> | undefined;
+    const isCurrent = () => active && !restoreInProgress.current && pendingReminder.current === pending;
+    const validate = async (retry = true) => {
+      let generation: string | null;
+      try {
+        generation = await readReminderGeneration();
+      } catch {
+        if (!isCurrent()) return;
+        if (retry) {
+          retryTimer = setTimeout(() => void validate(false), 500);
+        } else {
+          retryOnActive = AppState.addEventListener("change", (state) => {
+            if (state !== "active") return;
+            retryOnActive?.remove();
+            if (isCurrent()) void validate();
+          });
+        }
+        return;
+      }
       // Another restore can interrupt this read. Its completion will retry the same tap.
-      if (!active || restoreInProgress.current || pendingReminder.current !== pending) return;
+      if (!isCurrent()) return;
       pendingReminder.current = null;
       if (pending.revision === getBackupRevision() && pending.generation === generation) {
         router.push(pending.route);
       }
-    }).catch(() => undefined);
+    };
+    void validate();
     void onReminderSignal?.();
-    return () => { active = false; };
+    return () => {
+      active = false;
+      clearTimeout(retryTimer);
+      retryOnActive?.remove();
+    };
   }, [restoringBackup, onReminderSignal]);
   useEffect(() => {
     const reconcileReminders = () => {
