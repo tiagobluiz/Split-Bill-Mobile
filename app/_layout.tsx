@@ -62,12 +62,17 @@ function useNotificationObserver(restoringBackup: boolean, onReminderSignal?: ()
   useEffect(() => {
     if (restoringBackup || !pendingReminder.current) return;
     const pending = pendingReminder.current;
-    pendingReminder.current = null;
+    let active = true;
     void readReminderGeneration().then((generation) => {
-      if (pending.revision === getBackupRevision() && pending.generation === generation &&
-          !restoreInProgress.current) router.push(pending.route);
+      // Another restore can interrupt this read. Its completion will retry the same tap.
+      if (!active || restoreInProgress.current || pendingReminder.current !== pending) return;
+      pendingReminder.current = null;
+      if (pending.revision === getBackupRevision() && pending.generation === generation) {
+        router.push(pending.route);
+      }
     }).catch(() => undefined);
     void onReminderSignal?.();
+    return () => { active = false; };
   }, [restoringBackup, onReminderSignal]);
   useEffect(() => {
     const reconcileReminders = () => {
@@ -80,6 +85,7 @@ function useNotificationObserver(restoringBackup: boolean, onReminderSignal?: ()
         return;
       }
       if (targetRoute) {
+        pendingReminder.current = null;
         const revision = getBackupRevision();
         const generation = await readReminderGeneration().catch(() => undefined);
         if (generation === undefined || generation !== (data?.reminderGeneration ?? null) ||

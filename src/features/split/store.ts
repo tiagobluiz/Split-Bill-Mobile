@@ -953,7 +953,9 @@ export const useSplitStore = create<SplitStore>((set, get) => ({
   },
   async removeRecord(id) {
     return enqueueStoreWrite(async () => {
-    const existing = get().records.find((record) => record.id === id) ?? await getRecordById(id);
+    // Read the notification IDs after any in-flight restore jobs have committed.
+    await waitForReminderReconciliation();
+    const existing = get().records.find((record) => record.id === id) ?? await loadReminderConsistentRecord(id);
     await deleteRecord(id);
     if (existing?.reminderState) {
       await cancelReminderState(existing.reminderState);

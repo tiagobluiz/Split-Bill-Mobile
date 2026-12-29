@@ -1650,6 +1650,43 @@ describe("split store", () => {
     );
   });
 
+  it("cancels the notification scheduled during a concurrent split deletion", async () => {
+    const record = createRecord({ id: "deleting" });
+    const refreshed = {
+      ...record,
+      reminderState: {
+        participantDebtReminders: {},
+        splitReminder: {
+          notificationId: "restored-before-delete",
+          scheduledForIso: "2099-01-01T10:00:00Z",
+          createdAt: record.createdAt,
+          updatedAt: record.updatedAt,
+        },
+      },
+    };
+    const { storeModule, storageMocks, reminderMocks, restoredReminders } =
+      await loadReadyStore({ record, recordById: refreshed });
+    const started = createDeferred();
+    const scheduled = createDeferred();
+    restoredReminders.mockImplementationOnce(async () => {
+      started.resolve();
+      await scheduled.promise;
+      return { changed: true, pending: false };
+    });
+    const state = storeModule.useSplitStore.getState();
+    const reconciling = state.reconcileReminders();
+    await started.promise;
+    const deleting = state.removeRecord(record.id);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(storageMocks.deleteRecord).not.toHaveBeenCalled();
+    scheduled.resolve();
+    await Promise.all([reconciling, deleting]);
+    expect(storageMocks.deleteRecord).toHaveBeenCalledWith(record.id);
+    expect(reminderMocks.cancelReminderState).toHaveBeenCalledWith(refreshed.reminderState);
+    expect(storeModule.useSplitStore.getState().records).toHaveLength(0);
+  });
+
   it("cleans up reminders for a deleted split that is not loaded in memory", async () => {
     const archived = createRecord({ id: "archived" });
     const { storeModule, storageMocks, reminderMocks } = await loadStore({ recordById: archived });

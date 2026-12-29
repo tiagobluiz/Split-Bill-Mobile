@@ -123,7 +123,7 @@ describe("root layout", () => {
     mockStoreState.ready = false;
     mockStoreState.restoringBackup = false;
     mockBackupRevision = 0;
-    mockReadGeneration.mockResolvedValue(null);
+    mockReadGeneration.mockReset().mockResolvedValue(null);
     mockStoreState.bootstrap.mockReset();
     mockStoreState.bootstrap.mockImplementation(async () => undefined);
   });
@@ -191,6 +191,35 @@ describe("root layout", () => {
     if (succeeds) expect(mockRouterPush).not.toHaveBeenCalled();
     else await waitFor(() => expect(mockRouterPush).toHaveBeenCalledWith("/split/draft-1/results"));
   });
+
+  it.each(["unchanged", "new revision", "new generation"])(
+    "revalidates a queued tap after a second restore interrupts the first read (%s)",
+    async (outcome) => {
+      mockStoreState.ready = true;
+      mockStoreState.restoringBackup = true;
+      mockUseFonts.mockReturnValue([true]);
+      let finishRead!: (value: string | null) => void;
+      const read = new Promise<string | null>((resolve) => { finishRead = resolve; });
+      mockReadGeneration.mockReturnValueOnce(read);
+      render(<RootLayout />);
+      const listener = mockAddNotificationResponseReceivedListener.mock.calls[0][0];
+      act(() => listener({ notification: { request: { content: { data: { url: "/split/draft-1/results" } } } } }));
+      const setRestoring = (active: boolean) => act(() => {
+        mockStoreState.restoringBackup = active;
+        notifyStore();
+      });
+      setRestoring(false);
+      expect(mockReadGeneration).toHaveBeenCalledTimes(1);
+      setRestoring(true);
+      await act(async () => { finishRead(null); await read; });
+      expect(mockRouterPush).not.toHaveBeenCalled();
+      if (outcome === "new revision") mockBackupRevision++;
+      if (outcome === "new generation") mockReadGeneration.mockResolvedValue("replacement");
+      await act(async () => { setRestoring(false); });
+      expect(mockRouterPush).toHaveBeenCalledTimes(outcome === "unchanged" ? 1 : 0);
+      if (outcome === "unchanged") expect(mockRouterPush).toHaveBeenCalledWith("/split/draft-1/results");
+    },
+  );
 
   it("ignores a prior installation's notification after relaunch with the same split ID", async () => {
     mockStoreState.ready = true;
