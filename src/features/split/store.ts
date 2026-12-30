@@ -662,7 +662,7 @@ async function withActiveRecord(
   mutator: (record: DraftRecord) => DraftRecord,
   recordId?: string,
 ) {
-  if (restoringReminderJobs) await waitForReminderReconciliation();
+  if (restoringReminderJobs || reminderRefreshPending) await waitForFreshReminders();
   const mutation = getActiveRecordMutation(get, mutator, recordId);
   if (!mutation) {
     return null;
@@ -684,7 +684,7 @@ async function withOptimisticActiveRecord(
   mutator: (record: DraftRecord) => DraftRecord,
   recordId?: string,
 ) {
-  if (restoringReminderJobs) await waitForReminderReconciliation();
+  if (restoringReminderJobs || reminderRefreshPending) await waitForFreshReminders();
   const mutation = getActiveRecordMutation(get, mutator, recordId);
   if (!mutation) {
     return null;
@@ -712,7 +712,7 @@ async function withRecordById(
   mutator: (record: DraftRecord) => DraftRecord,
 ) {
   if (get().restoringBackup) throw new Error("Backup restore in progress");
-  if (restoringReminderJobs) await waitForReminderReconciliation();
+  if (restoringReminderJobs || reminderRefreshPending) await waitForFreshReminders();
   const existing = get().records.find((record) => record.id === recordId);
   if (!existing) {
     return null;
@@ -743,6 +743,7 @@ let bootstrapPromise: Promise<void> | null = null;
 let reminderReconciliationPromise: Promise<void> | null = null;
 let reminderReconciliationRevision = 0;
 let restoringReminderJobs = false;
+let reminderRefreshPending = false;
 let ownerNameRevision = 0;
 let backupRevision = 0;
 export const getBackupRevision = () => backupRevision;
@@ -751,6 +752,29 @@ async function waitForReminderReconciliation() {
   while (reminderReconciliationPromise) {
     await reminderReconciliationPromise.catch(() => undefined);
   }
+}
+
+async function waitForFreshReminders() {
+  await waitForReminderReconciliation();
+  if (reminderRefreshPending) {
+    if (useSplitStore.getState().restoringBackup) throw new Error("Backup restore in progress");
+    await useSplitStore.getState().reconcileReminders();
+  }
+}
+
+async function refreshLoadedReminders() {
+  const records = useSplitStore.getState().records;
+  const refreshed = new Map(await Promise.all(records.map(async ({ id }) =>
+    [id, await getRecordById(id)] as const,
+  )));
+  useSplitStore.setState((state) => ({
+    records: state.records.map((record) => {
+      const saved = refreshed.get(record.id);
+      return saved ? { ...record, reminderState: saved.reminderState } : record;
+    }),
+  }));
+  reminderRefreshPending = false;
+  notifyArchiveChange({ type: "metadata" });
 }
 
 async function loadReminderConsistentRecord(id: string) {
@@ -862,6 +886,7 @@ export const useSplitStore = create<SplitStore>((set, get) => ({
       const { restoreBackup } = require("./backups") as typeof import("./backups");
       const state = await restoreBackup(backup, passphrase);
       backupRevision += 1;
+      reminderRefreshPending = false;
       set({ ...state, records: [], activeRecordId: null, ownerNameWritesPending: 0, pendingOwnerName: undefined });
       notifyArchiveChange({ type: "invalidate" });
       const reminders = await reconcileBackupReminders(state.settings.language).catch(() => ({ pending: true }));
@@ -1232,7 +1257,7 @@ export const useSplitStore = create<SplitStore>((set, get) => ({
     });
   },
   async addParticipantsFromGroup(groupId, personIds, recordId) {
-    if (restoringReminderJobs) await waitForReminderReconciliation();
+    if (restoringReminderJobs || reminderRefreshPending) await waitForFreshReminders();
     const { participantGroups: groups, people } = get();
     const group = groups.find((entry) => entry.id === groupId);
     if (!group) {
@@ -1369,7 +1394,7 @@ export const useSplitStore = create<SplitStore>((set, get) => ({
     );
   },
   async updateParticipants(participants, recordId) {
-    if (restoringReminderJobs) await waitForReminderReconciliation();
+    if (restoringReminderJobs || reminderRefreshPending) await waitForFreshReminders();
     const target = recordId ? get().records.find((record) => record.id === recordId) : get().getActiveRecord();
     if (!target) return;
     const currentParticipants = target.values.participants;
@@ -2009,6 +2034,8 @@ export const useSplitStore = create<SplitStore>((set, get) => ({
     if (reminderReconciliationPromise) return reminderReconciliationPromise;
     reminderReconciliationRevision += 1;
     reminderReconciliationPromise = (async () => {
+    // Completed restore jobs are gone. Recover their IDs before saving any loaded records.
+    if (reminderRefreshPending) await refreshLoadedReminders();
     let retry: boolean;
     do {
     retry = false;
@@ -2054,12 +2081,10 @@ export const useSplitStore = create<SplitStore>((set, get) => ({
     if (get().restoringBackup) return;
     // Hold full-record edits until the restored native IDs are in the loaded records.
     restoringReminderJobs = true;
-    const snapshot = get().records;
     const restored = await reconcileBackupReminders(get().settings.language);
     if (restored.changed) {
-      const refreshed = new Map(await Promise.all(snapshot.map(async (record) => [record, await getRecordById(record.id)] as const)));
-      set((state) => ({ records: state.records.map((record) => refreshed.get(record) ?? record) }));
-      notifyArchiveChange({ type: "metadata" });
+      reminderRefreshPending = true;
+      await refreshLoadedReminders();
     }
     })();
     try { await reminderReconciliationPromise; } finally { restoringReminderJobs = false; reminderReconciliationPromise = null; }

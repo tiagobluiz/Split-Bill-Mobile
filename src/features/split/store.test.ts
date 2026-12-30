@@ -639,7 +639,12 @@ describe("split store", () => {
     expect(storeModule.useSplitStore.getState().records.find((record) => record.id === "second")).toBe(second);
   });
 
-  it.each(["active", "by ID"])("preserves restored reminder IDs when editing a loaded split %s", async (edit) => {
+  it.each([
+    ["active", false],
+    ["by ID", false],
+    ["active", true],
+    ["by ID", true],
+  ] as const)("preserves restored reminder IDs when editing a loaded split %s (refresh failed: %s)", async (edit, refreshFails) => {
     const record = createRecord({ id: "restored" });
     const refreshed = { ...record, reminderState: {
       participantDebtReminders: {},
@@ -651,6 +656,7 @@ describe("split store", () => {
       },
     } };
     const { storeModule, storageMocks, restoredReminders } = await loadReadyStore({ record, recordById: refreshed });
+    if (refreshFails) storageMocks.getRecordById.mockRejectedValueOnce(new Error("refresh failed"));
     const started = createDeferred();
     const scheduled = createDeferred();
     restoredReminders.mockImplementationOnce(async () => {
@@ -664,9 +670,33 @@ describe("split store", () => {
     const editing = edit === "active" ? state.setStep(2) : state.markCompleted(record.id);
     expect(storageMocks.saveRecord).not.toHaveBeenCalled();
     scheduled.resolve();
-    await Promise.all([reconciling, editing]);
+    if (refreshFails) await expect(reconciling).rejects.toThrow("refresh failed");
+    else await reconciling;
+    await editing;
     expect(storageMocks.saveRecord.mock.calls.at(-1)?.[0].reminderState.splitReminder.notificationId).toBe("restored-id");
     expect(storeModule.useSplitStore.getState().records[0].reminderState?.splitReminder?.notificationId).toBe("restored-id");
+  });
+
+  it("blocks stale edits until all restored reminder IDs can be reloaded", async () => {
+    const first = createRecord({ id: "first" });
+    const second = createRecord({ id: "second" });
+    const { storeModule, storageMocks, restoredReminders, reminderMocks } =
+      await loadReadyStore({ listRecords: [first, second] });
+    const state = storeModule.useSplitStore.getState();
+    restoredReminders.mockResolvedValueOnce({ changed: true, pending: false });
+    const restored = { ...first, reminderState: {
+      participantDebtReminders: {},
+      splitReminder: { notificationId: "restored-id", scheduledForIso: "2099-01-01T10:00:00Z" },
+    } };
+    storageMocks.getRecordById.mockResolvedValueOnce(restored)
+      .mockRejectedValueOnce(new Error("second read failed"))
+      .mockRejectedValueOnce(new Error("still unavailable"));
+    await expect(state.reconcileReminders()).rejects.toThrow("second read failed");
+    await expect(state.setStep(2)).rejects.toThrow("still unavailable");
+    expect(storageMocks.saveRecord).not.toHaveBeenCalled();
+    storageMocks.getRecordById.mockResolvedValueOnce(restored);
+    await state.clearSplitReminder(first.id);
+    expect(reminderMocks.cancelReminder).toHaveBeenCalledWith("restored-id");
   });
 
   it("retries reminder reconciliation without overwriting a concurrent edit", async () => {
