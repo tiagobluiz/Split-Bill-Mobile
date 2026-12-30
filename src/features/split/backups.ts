@@ -1,4 +1,5 @@
 import { Directory, File, Paths } from "expo-file-system";
+import { ImageManipulator } from "expo-image-manipulator";
 import * as Sharing from "expo-sharing";
 import { CryptoDigestAlgorithm, digest } from "expo-crypto";
 import { protectBackupPhotos } from "./backupPhotoReads";
@@ -257,6 +258,7 @@ async function packageSource(
     if (photoBytes > MAX_BACKUP_BYTES) throw new BackupError("tooLarge");
     const extension = photoExtension(bytes);
     if (!extension) throw new BackupError("missingPhoto");
+    await checkPhoto(resolved, "missingPhoto");
     const path = `photos/${photos.size + 1}.${extension}`;
     paths.set(resolved, path);
     photos.set(path, bytes);
@@ -452,17 +454,45 @@ export type BackupDocument =
       unlock(passphrase: string): Promise<ParsedBackup>;
     };
 
+async function checkPhoto(uri: string, code: "missingPhoto" | "invalid") {
+  try {
+    const context = ImageManipulator.manipulate(uri);
+    try {
+      const image = await context.renderAsync();
+      image.release();
+    } finally {
+      context.release();
+    }
+  } catch (cause) {
+    throw new BackupError(code, { cause });
+  }
+}
+
+async function parseArchive(bytes: Uint8Array) {
+  const backup = decodeBackup(bytes);
+  // Decode one photo at a time before confirmation, preserving the original bytes.
+  for (const [name, photo] of backup.photos) {
+    await withCacheFile(name.slice("photos/".length), async (file) => {
+      file.create();
+      file.write(photo);
+      if (file.size !== photo.length) throw new Error("Incomplete photo write");
+      await checkPhoto(file.uri, "invalid");
+    });
+  }
+  return backup;
+}
+
 async function readPackage(file: File): Promise<BackupDocument> {
   const bytes = await readBackupBytes(file);
   if (!isEncryptedBackup(bytes))
-    return { protection: "legacy", backup: decodeBackup(bytes) };
+    return { protection: "legacy", backup: await parseArchive(bytes) };
   await validateEncryptedBackup(bytes);
   return {
     protection: "encrypted",
     async unlock(passphrase) {
       const archive = await decryptBackup(bytes, passphrase);
       try {
-        return decodeBackup(archive);
+        return await parseArchive(archive);
       } finally {
         archive.fill(0);
       }
@@ -526,7 +556,7 @@ async function protectForSharing(file: File, passphrase?: string) {
     return null;
   }
   try {
-    decodeBackup(bytes);
+    await parseArchive(bytes);
     if (passphrase === undefined) throw new BackupError("passphraseRequired");
     return await encryptBackup(bytes, passphrase);
   } finally {

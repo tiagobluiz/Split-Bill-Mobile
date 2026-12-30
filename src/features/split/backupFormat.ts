@@ -2,6 +2,7 @@ import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { z } from "zod";
 
 import { identityName } from "../../storage/personIdentity";
+import { DEFAULT_SPLIT_TAGS, normalizeTags } from "./tags";
 
 const VERSION = 1;
 export const MAX_BACKUP_BYTES = 128_000_000;
@@ -197,12 +198,21 @@ function validateData(raw: unknown, photos: Map<string, Uint8Array>) {
   unique(data.participantGroups.map(({ name }) => name.trim().toLowerCase()));
   unique(data.participantGroups.map(({ id }) => id));
   unique(data.records.map(({ id }) => id));
+  // Match Settings' fallback only when the catalog is omitted.
+  const tags = data.settings.tags ?? DEFAULT_SPLIT_TAGS;
+  const tagIds = unique(tags.map(({ id }) => id));
+  const normalized = normalizeTags(tags);
+  if (normalized.length !== tags.length || normalized.some(({ id }, index) => id !== tags[index].id))
+    throw new BackupError("invalid");
 
   for (const group of data.participantGroups) {
     if (![...unique(group.memberPersonIds)].every((id) => people.has(id)))
       throw new BackupError("invalid");
   }
   for (const split of data.records) {
+    for (const id of unique(split.values.tagIds ?? [])) {
+      if (!tagIds.has(id)) throw new BackupError("invalid");
+    }
     const participants = unique(split.values.participants.map(({ id }) => id));
     if (
       ![
@@ -230,16 +240,12 @@ function validateData(raw: unknown, photos: Map<string, Uint8Array>) {
     ...data.records.map(({ values }) => values.invoicePhotoUri),
   ];
   const referenced = new Set(photoReferences.filter(Boolean));
-  if (
-    photos.size !== referenced.size ||
-    [...photos].some(
-      ([name, bytes]) =>
-        !photoName.test(name) ||
-        !referenced.has(name) ||
-        name.split(".").pop() !== photoExtension(bytes),
-    )
-  ) {
-    throw new BackupError("invalid");
+  if (photos.size !== referenced.size) throw new BackupError("invalid");
+  for (const [name, bytes] of photos) {
+    const extension = photoExtension(bytes);
+    if (!extension || !photoName.test(name) || !referenced.has(name) ||
+        !name.endsWith(`.${extension}`) || !completePhoto(bytes, extension))
+      throw new BackupError("invalid");
   }
   return data;
 }
@@ -259,6 +265,38 @@ export function photoExtension(bytes: Uint8Array) {
     if (/heic|heix|hevc|heim|mif1|msf1/.test(brands)) return "heic";
   }
   return null;
+}
+
+// Some mobile decoders tolerate a truncated image and display only part of it.
+function completePhoto(bytes: Uint8Array, extension: string) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+  const end = bytes.length - 1;
+  switch (extension) {
+    case "jpg":
+      return bytes.length > 4 && bytes[end - 1] === 0xff && bytes[end] === 0xd9;
+    case "gif":
+      return bytes.length > 13 && bytes[end] === 0x3b;
+    case "webp":
+      return bytes.length >= 20 && view.getUint32(4, true) === bytes.length - 8;
+    case "png": {
+      let hasPixels = false;
+      for (let offset = 8; offset + 12 <= bytes.length; ) {
+        const length = view.getUint32(offset);
+        const next = offset + length + 12;
+        if (next > bytes.length) return false;
+        const type = String.fromCharCode(...bytes.subarray(offset + 4, offset + 8));
+        if (offset === 8 && (type !== "IHDR" || length !== 13)) return false;
+        if (checksum(bytes.subarray(offset + 4, next - 4)) !== view.getUint32(next - 4)) return false;
+        if (type === "IDAT" && length) hasPixels = true;
+        if (type === "IEND") return hasPixels && !length && next === bytes.length;
+        offset = next;
+      }
+      return false;
+    }
+    default:
+      // HEIC and AVIF require more than the file-type box.
+      return bytes.length >= 24 && view.getUint32(0) >= 16 && view.getUint32(0) <= bytes.length - 8;
+  }
 }
 
 const crcTable = Uint32Array.from({ length: 256 }, (_, index) => {

@@ -5,20 +5,36 @@ import {
   saveBackupPassphrase,
 } from "./backupPreferences";
 
-test("stores and replaces long Unicode passphrases without losing a working value on failure", async () => {
-  const original = "🔒é ".repeat(900);
+const original = "🔒é ".repeat(900);
+
+it("round-trips Unicode across secure storage chunks", async () => {
   await saveBackupPassphrase(original);
   expect(await readBackupPassphrase()).toBe(original);
+});
+
+it("retains the working passphrase if its replacement fails", async () => {
+  await saveBackupPassphrase(original);
   const write = jest
     .spyOn(SecureStore, "setItemAsync")
     .mockRejectedValueOnce(new Error("storage unavailable"));
-  await expect(saveBackupPassphrase("replacement")).rejects.toThrow(
-    "storage unavailable",
-  );
-  write.mockRestore();
+  try {
+    await expect(saveBackupPassphrase("replacement")).rejects.toThrow(
+      "storage unavailable",
+    );
+  } finally {
+    write.mockRestore();
+  }
   expect(await readBackupPassphrase()).toBe(original);
+});
+
+it("replaces a multi-part passphrase with a shorter value", async () => {
+  await saveBackupPassphrase(original);
   await saveBackupPassphrase("replacement");
   expect(await readBackupPassphrase()).toBe("replacement");
+});
+
+it("ignores secure values left behind after local storage is erased", async () => {
+  await saveBackupPassphrase(original);
   await AsyncStorage.clear();
   expect(await readBackupPassphrase()).toBeNull();
 });

@@ -1,5 +1,10 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 
+const mockRunAutomaticBackup = jest.fn(async () => undefined);
+jest.mock("../../features/split/backups", () => ({
+  runAutomaticBackup: () => mockRunAutomaticBackup(),
+}));
+
 const mockUseFonts = jest.fn();
 const mockListeners = new Set<() => void>();
 const mockRouterPush = jest.fn();
@@ -25,6 +30,7 @@ const mockAddNotificationResponseReceivedListener = jest.fn(
 
 const mockStoreState = {
   ready: false,
+  profileSetupCompleted: false,
   restoringBackup: false,
   bootstrap: jest.fn(async () => undefined),
   settings: {
@@ -121,11 +127,61 @@ describe("root layout", () => {
     });
     mockListeners.clear();
     mockStoreState.ready = false;
+    mockStoreState.profileSetupCompleted = false;
+    mockRunAutomaticBackup.mockClear();
     mockStoreState.restoringBackup = false;
     mockBackupRevision = 0;
     mockReadGeneration.mockReset().mockResolvedValue(null);
     mockStoreState.bootstrap.mockReset();
     mockStoreState.bootstrap.mockImplementation(async () => undefined);
+  });
+
+  it("checks automatic backups on a ready launch", () => {
+    mockStoreState.ready = true;
+    mockStoreState.profileSetupCompleted = true;
+    mockUseFonts.mockReturnValue([true]);
+    render(<RootLayout />);
+    expect(mockRunAutomaticBackup).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["ready", "profileSetupCompleted", "restoringBackup"] as const)(
+    "delays automatic checks until %s allows them",
+    (flag) => {
+      mockStoreState.ready = true;
+      mockStoreState.profileSetupCompleted = true;
+      mockUseFonts.mockReturnValue([true]);
+      mockStoreState[flag] = flag === "restoringBackup";
+      render(<RootLayout />);
+      expect(mockRunAutomaticBackup).not.toHaveBeenCalled();
+      act(() => {
+        mockStoreState[flag] = flag !== "restoringBackup";
+        notifyStore();
+      });
+      expect(mockRunAutomaticBackup).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("checks again only when returning to the foreground", () => {
+    const { AppState } = require("react-native") as typeof import("react-native");
+    const alreadyMocked = jest.isMockFunction(AppState.addEventListener);
+    const subscriptions = jest.spyOn(AppState, "addEventListener");
+    subscriptions.mockClear();
+    try {
+      mockStoreState.ready = true;
+      mockStoreState.profileSetupCompleted = true;
+      mockUseFonts.mockReturnValue([true]);
+      render(<RootLayout />);
+      const listeners = subscriptions.mock.calls
+        .filter(([event]) => event === "change")
+        .map(([, listener]) => listener as (state: string) => void);
+      mockRunAutomaticBackup.mockClear();
+      act(() => listeners.forEach((listener) => listener("background")));
+      expect(mockRunAutomaticBackup).not.toHaveBeenCalled();
+      act(() => listeners.forEach((listener) => listener("active")));
+      expect(mockRunAutomaticBackup).toHaveBeenCalledTimes(1);
+    } finally {
+      if (!alreadyMocked) subscriptions.mockRestore();
+    }
   });
 
   it("boots the store and waits until fonts and state are ready", () => {

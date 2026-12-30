@@ -12,6 +12,7 @@ import {
   readBackupPassphrase,
   readBackupPreferences,
   saveBackupPassphrase,
+  updateBackupPreferences,
 } from "../../backupPreferences";
 import { BackupSettingsScreen } from "./BackupSettingsScreen";
 import { DELETE_UNDO_MS } from "../shared/DeleteUndoBanner";
@@ -61,8 +62,7 @@ beforeEach(() => {
   });
 });
 
-it("sets a shared passphrase when enabling automatic backups and reuses it for manual backups", async () => {
-  jest.mocked(backups.createBackup).mockResolvedValue();
+async function enableWeeklyBackups() {
   render(<BackupSettingsScreen onClose={jest.fn()} />);
   await screen.findByRole("button", {
     name: "Automatic backups",
@@ -75,16 +75,92 @@ it("sets a shared passphrase when enabling automatic backups and reuses it for m
   enterPassphrase("shared");
   repeatPassphrase("shared");
   press("Save passphrase");
+}
+
+it("persists the selected schedule after setup", async () => {
+  await enableWeeklyBackups();
   await waitFor(async () =>
     expect((await readBackupPreferences()).schedule).toBe("weekly"),
   );
-  expect(await readBackupPassphrase()).toBe("shared");
   await screen.findByText("Weekly");
+});
+
+it("saves the first shared passphrase during schedule setup", async () => {
+  await enableWeeklyBackups();
+  await waitFor(async () => expect(await readBackupPassphrase()).toBe("shared"));
+});
+
+it("uses the saved passphrase for a manual backup", async () => {
+  jest.mocked(backups.createBackup).mockResolvedValue();
+  await saveBackupPassphrase("shared");
+  render(<BackupSettingsScreen onClose={jest.fn()} />);
+  await screen.findByRole("button", { name: "Create backup", disabled: false });
   press("Create backup");
   await waitFor(() =>
     expect(backups.createBackup).toHaveBeenCalledWith("shared"),
   );
   expect(screen.queryByText("Protect your backup")).toBeNull();
+});
+
+it("changes the shared passphrase in backup settings", async () => {
+  await saveBackupPassphrase("old");
+  render(<BackupSettingsScreen onClose={jest.fn()} />);
+  await screen.findByRole("button", { name: "Manage passphrase", disabled: false });
+  press("Manage passphrase");
+  await screen.findByText("Set backup passphrase");
+  enterPassphrase("new");
+  repeatPassphrase("new");
+  press("Save passphrase");
+  await waitFor(async () => expect(await readBackupPassphrase()).toBe("new"));
+});
+
+async function selectRetention() {
+  await updateBackupPreferences({ retention: 5, cleanupPending: true });
+  render(<BackupSettingsScreen onClose={jest.fn()} />);
+  await screen.findByRole("button", { name: "Keep automatic backups", disabled: false });
+  press("Keep automatic backups");
+  await screen.findByRole("button", { name: "3 backups" });
+  press("3 backups");
+}
+
+it("saves the selected automatic retention limit", async () => {
+  await selectRetention();
+  await waitFor(async () => expect((await readBackupPreferences()).retention).toBe(3));
+});
+
+it("defers cleanup from a previous retention choice until the next success", async () => {
+  await selectRetention();
+  await waitFor(async () => expect((await readBackupPreferences()).cleanupPending).toBe(false));
+});
+
+it("restores a history entry using the saved passphrase", async () => {
+  await saveBackupPassphrase("current");
+  const unlock = jest.fn().mockResolvedValue(imported);
+  jest.mocked(backups.openBackup).mockResolvedValue({ protection: "encrypted", unlock });
+  mockRestore.mockResolvedValue({ remindersPending: false });
+  render(<BackupSettingsScreen onClose={jest.fn()} />);
+  await screen.findByRole("button", { name: backupRow });
+  press(backupRow);
+  press("Restore");
+  await screen.findByText("Restore this backup?");
+  expect(backups.openBackup).toHaveBeenCalledWith(entry);
+  expect(unlock).toHaveBeenCalledWith("current");
+  press("Restore backup");
+  await screen.findByText("Backup restored.");
+  expect(mockRestore).toHaveBeenCalledWith(imported, "current");
+});
+
+it("turns off a previously enabled schedule", async () => {
+  await updateBackupPreferences({ schedule: "weekly" });
+  render(<BackupSettingsScreen onClose={jest.fn()} />);
+  await screen.findByRole("button", {
+    name: "Automatic backups",
+    disabled: false,
+  });
+  press("Automatic backups");
+  await screen.findByRole("button", { name: "Off" });
+  press("Off");
+  await waitFor(async () => expect((await readBackupPreferences()).schedule).toBe("off"));
 });
 
 it("stops a restore if the device passphrase becomes unreadable after confirmation opens", async () => {
@@ -104,7 +180,7 @@ it("stops a restore if the device passphrase becomes unreadable after confirmati
   } finally { read.mockRestore(); }
 });
 
-it("uses the saved passphrase to open backups and asks when it does not match", async () => {
+async function importWithPreviousPassphrase() {
   await saveBackupPassphrase("current");
   const unlock = jest
     .fn()
@@ -119,33 +195,53 @@ it("uses the saved passphrase to open backups and asks when it does not match", 
   await screen.findByText(
     "Enter the passphrase you used to protect this backup.",
   );
+  return unlock;
+}
+
+it("tries the current passphrase before displaying the unlock prompt", async () => {
+  const unlock = await importWithPreviousPassphrase();
   expect(unlock).toHaveBeenCalledWith("current");
+});
+
+it("allows a previously used passphrase to unlock an earlier backup", async () => {
+  const unlock = await importWithPreviousPassphrase();
   enterPassphrase("old");
   press("Unlock backup");
   await screen.findByText("Restore this backup?");
   expect(unlock).toHaveBeenCalledWith("old");
+});
+
+it("protects the recovery copy using the current passphrase after rotation", async () => {
+  await importWithPreviousPassphrase();
+  enterPassphrase("old");
+  press("Unlock backup");
+  await screen.findByText("Restore this backup?");
   press("Restore backup");
   await screen.findByText("Backup restored.");
   expect(mockRestore).toHaveBeenCalledWith(imported, "current");
+});
+
+it("keeps the active passphrase after restoring an older backup", async () => {
+  await importWithPreviousPassphrase();
+  enterPassphrase("old");
+  press("Unlock backup");
+  await screen.findByText("Restore this backup?");
+  press("Restore backup");
+  await screen.findByText("Backup restored.");
   expect(await readBackupPassphrase()).toBe("current");
 });
 
-it("validates before confirmation, lets the user cancel, and reports a reminder warning separately", async () => {
-  const unlock = jest
-    .fn()
-    .mockRejectedValueOnce(new BackupError("unlockFailed"))
-    .mockResolvedValue(imported);
-  jest
-    .mocked(backups.pickBackup)
-    .mockResolvedValueOnce(null)
-    .mockRejectedValueOnce(new BackupError("version"))
-    .mockResolvedValue({ protection: "encrypted", unlock });
-  mockRestore.mockResolvedValue({ remindersPending: true });
+it("leaves data alone on picker cancellation", async () => {
+  jest.mocked(backups.pickBackup).mockResolvedValue(null);
   render(<BackupSettingsScreen onClose={jest.fn()} />);
-
   press("Import backup");
   await screen.findByRole("button", { name: "Import backup", disabled: false });
   expect(mockRestore).not.toHaveBeenCalled();
+});
+
+it("closes the newer-version warning without offering confirmation", async () => {
+  jest.mocked(backups.pickBackup).mockRejectedValue(new BackupError("version"));
+  render(<BackupSettingsScreen onClose={jest.fn()} />);
   press("Import backup");
   await screen.findByText(
     "This backup requires a newer version of Split Bill.",
@@ -156,7 +252,14 @@ it("validates before confirmation, lets the user cancel, and reports a reminder 
   expect(
     screen.queryByText("This backup requires a newer version of Split Bill."),
   ).toBeNull();
+});
 
+it("keeps an incorrect passphrase out of restore confirmation", async () => {
+  const unlock = jest.fn().mockRejectedValue(new BackupError("unlockFailed"));
+  jest
+    .mocked(backups.pickBackup)
+    .mockResolvedValue({ protection: "encrypted", unlock });
+  render(<BackupSettingsScreen onClose={jest.fn()} />);
   press("Import backup");
   await screen.findByText(
     "Enter the passphrase you used to protect this backup.",
@@ -167,30 +270,71 @@ it("validates before confirmation, lets the user cancel, and reports a reminder 
     /Incorrect passphrase, or the backup has been altered/,
   );
   expect(mockRestore).not.toHaveBeenCalled();
+  expect(screen.queryByText("Restore this backup?")).toBeNull();
+});
+
+async function openImport() {
+  jest.mocked(backups.pickBackup).mockResolvedValue({ protection: "encrypted", unlock: async () => imported });
+  render(<BackupSettingsScreen onClose={jest.fn()} />);
+  press("Import backup");
+  await screen.findByText(
+    "Enter the passphrase you used to protect this backup.",
+  );
+}
+
+async function confirmImport() {
+  await openImport();
   enterPassphrase(passphrase);
   press("Unlock backup");
   await screen.findByText("Your current data will be replaced.");
+}
+
+it("explains how the recovery copy is protected before confirmation", async () => {
+  await confirmImport();
   expect(screen.getByText(/protect the recovery copy and future backups/)).toBeTruthy();
   expect(screen.getByText("March 16, 2026")).toBeTruthy();
   expect(
     screen.getByText(/automatically create a recovery backup/),
   ).toBeTruthy();
   expect(mockRestore).not.toHaveBeenCalled();
+});
+
+it("leaves live data alone when restore is canceled", async () => {
+  await confirmImport();
   press("Cancel");
   expect(mockRestore).not.toHaveBeenCalled();
-  expect(await readBackupPassphrase()).toBeNull();
+});
 
-  press("Import backup");
-  await screen.findByText(
-    "Enter the passphrase you used to protect this backup.",
-  );
-  enterPassphrase(passphrase);
-  press("Unlock backup");
-  await screen.findByText("Restore this backup?");
+it("does not save a passphrase when restore is canceled", async () => {
+  await confirmImport();
+  press("Cancel");
+  expect(await readBackupPassphrase()).toBeNull();
+});
+
+it("shows the reminder warning after a committed restore", async () => {
+  mockRestore.mockResolvedValue({ remindersPending: true });
+  await confirmImport();
   press("Restore backup");
   await screen.findByText(/Backup restored. Some reminders are pending/);
-  expect(mockRestore).toHaveBeenCalledWith(imported, passphrase);
-  expect(await readBackupPassphrase()).toBe(passphrase);
+});
+
+it("reuses the imported passphrase on first successful restore", async () => {
+  mockRestore.mockResolvedValue({ remindersPending: false });
+  await confirmImport();
+  press("Restore backup");
+  await waitFor(async () => expect(await readBackupPassphrase()).toBe(passphrase));
+});
+
+it("reports a passphrase save failure after a successful restore", async () => {
+  mockRestore.mockResolvedValue({ remindersPending: false });
+  await confirmImport();
+  const credentials = require("../../backupPreferences") as typeof import("../../backupPreferences");
+  const write = jest.spyOn(credentials, "saveBackupPassphrase").mockRejectedValueOnce(new Error("locked"));
+  try {
+    press("Restore backup");
+    await screen.findByText(/Backup restored.*passphrase/i);
+    expect(mockRestore).toHaveBeenCalledTimes(1);
+  } finally { write.mockRestore(); }
 });
 
 it("dismisses an invalid-file popup without leaving an error in backup history", async () => {
@@ -220,72 +364,66 @@ it("reports a damaged backup before requesting a passphrase", async () => {
   ).toBeNull();
 });
 
-it("shows import and restore progress while each operation is pending", async () => {
+it("shows import progress until the picker closes", async () => {
   let finishImport!: (document: backups.BackupDocument | null) => void;
   jest.mocked(backups.pickBackup).mockReturnValue(
     new Promise((resolve) => {
       finishImport = resolve;
     }),
   );
+  render(<BackupSettingsScreen onClose={jest.fn()} />);
+  press("Import backup");
+  expect(screen.getByText("Importing your backup…")).toBeTruthy();
+  await act(async () => finishImport(null));
+  expect(screen.queryByText("Importing your backup…")).toBeNull();
+});
+
+it("shows restore progress until replacement finishes", async () => {
   let finishRestore!: (value: { remindersPending: boolean }) => void;
   mockRestore.mockReturnValue(
     new Promise((resolve) => {
       finishRestore = resolve;
     }),
   );
-  render(<BackupSettingsScreen onClose={jest.fn()} />);
-  press("Import backup");
-  expect(screen.getByText("Importing your backup…")).toBeTruthy();
-  await act(async () =>
-    finishImport({ protection: "encrypted", unlock: async () => imported }),
-  );
-  await screen.findByText(
-    "Enter the passphrase you used to protect this backup.",
-  );
-  enterPassphrase(passphrase);
-  press("Unlock backup");
-  await screen.findByText("Restore this backup?");
+  await confirmImport();
   press("Restore backup");
   expect(screen.getByText("Restoring your backup…")).toBeTruthy();
   await act(async () => finishRestore({ remindersPending: false }));
   await screen.findByText("Backup restored.");
 });
 
-it("uses the confirmation sheet for export and shares only after confirmation", async () => {
+async function openCreation() {
   const emptyHistory = { entries: [], folder: null, folderUnavailable: false };
   jest.mocked(backups.listBackups).mockResolvedValueOnce(emptyHistory);
   render(<BackupSettingsScreen onClose={jest.fn()} />);
   await screen.findByText("No backups yet");
   press("Create backup");
   await screen.findByText("Protect your backup");
-  enterPassphrase(" ");
-  repeatPassphrase(" ");
-  expect(
-    screen.getByRole("button", {
-      name: "Create encrypted backup",
-      disabled: false,
-    }),
-  ).toBeTruthy();
-  enterPassphrase("");
-  repeatPassphrase("");
-  expect(
-    screen.getByRole("button", {
-      name: "Create encrypted backup",
-      disabled: true,
-    }),
-  ).toBeTruthy();
+}
+
+it.each([
+  ["a space", " ", " ", false],
+  ["an empty passphrase", "", "", true],
+  ["a mismatched confirmation", "original", "other", true],
+] as const)("checks %s when creating a backup", async (_, value, confirmation, disabled) => {
+  await openCreation();
+  enterPassphrase(value);
+  repeatPassphrase(confirmation);
+  expect(screen.getByRole("button", { name: "Create encrypted backup", disabled })).toBeTruthy();
+});
+
+it("creates the first encrypted backup after matching confirmation", async () => {
+  await openCreation();
   enterPassphrase(passphrase);
-  repeatPassphrase("different passphrase");
-  expect(
-    screen.getByRole("button", {
-      name: "Create encrypted backup",
-      disabled: true,
-    }),
-  ).toBeTruthy();
   repeatPassphrase(passphrase);
   press("Create encrypted backup");
   await screen.findByText("Backup created.");
   expect(backups.createBackup).toHaveBeenCalledWith(passphrase);
+});
+
+it("cancels encrypted export without sharing", async () => {
+  render(<BackupSettingsScreen onClose={jest.fn()} />);
+  await screen.findByRole("button", { name: backupRow });
   press(backupRow);
   press("Export");
   expect(screen.getByText("Export this backup?")).toBeTruthy();
@@ -297,6 +435,11 @@ it("uses the confirmation sheet for export and shares only after confirmation", 
   expect(backups.exportBackup).not.toHaveBeenCalled();
   press("Cancel");
   expect(backups.exportBackup).not.toHaveBeenCalled();
+});
+
+it("shares the selected backup after confirmation", async () => {
+  render(<BackupSettingsScreen onClose={jest.fn()} />);
+  await screen.findByRole("button", { name: backupRow });
   press(backupRow);
   press("Export");
   press("Export backup");
@@ -345,7 +488,7 @@ it("asks for a recovery passphrase before restoring a legacy file", async () => 
   expect(mockRestore).toHaveBeenCalledWith(imported, passphrase);
 });
 
-it("hides the backup with an Undo action and deletes it only after the split undo window", async () => {
+it("undo cancels the queued deletion", async () => {
   render(<BackupSettingsScreen onClose={jest.fn()} />);
   await screen.findByRole("button", { name: backupRow });
   jest.useFakeTimers();
@@ -360,7 +503,16 @@ it("hides the backup with an Undo action and deletes it only after the split und
     expect(screen.getByRole("button", { name: backupRow })).toBeTruthy();
     act(() => jest.advanceTimersByTime(DELETE_UNDO_MS));
     expect(backups.deleteBackup).not.toHaveBeenCalled();
+  } finally {
+    jest.useRealTimers();
+  }
+});
 
+it("deletes only when the undo timer expires", async () => {
+  render(<BackupSettingsScreen onClose={jest.fn()} />);
+  await screen.findByRole("button", { name: backupRow });
+  jest.useFakeTimers();
+  try {
     press(backupRow);
     press("Delete");
     jest.mocked(backups.listBackups).mockResolvedValue({
@@ -415,7 +567,15 @@ it("finishes the pending deletion once when the screen closes", async () => {
   }
 });
 
-it("updates the history when a folder is selected and explains lost access", async () => {
+it("shows the uninstall notice for app storage", async () => {
+  render(<BackupSettingsScreen onClose={jest.fn()} />);
+  await screen.findByText("Inside Split Bill");
+  expect(
+    screen.getByText(/Backups will be lost if you uninstall/),
+  ).toBeTruthy();
+});
+
+it("explains revoked folder access after selection", async () => {
   jest.mocked(backups.chooseBackupFolder).mockImplementation(async () => {
     jest.mocked(backups.listBackups).mockResolvedValue({
       folder: "My backups",
@@ -426,9 +586,6 @@ it("updates the history when a folder is selected and explains lost access", asy
   });
   render(<BackupSettingsScreen onClose={jest.fn()} />);
   await screen.findByText("Inside Split Bill");
-  expect(
-    screen.getByText(/Backups will be lost if you uninstall/),
-  ).toBeTruthy();
   press("Backup location");
   expect(
     screen.getByRole("button", { name: "App storage", selected: true }),
@@ -438,17 +595,36 @@ it("updates the history when a folder is selected and explains lost access", asy
   await screen.findByText("My backups");
   expect(screen.getByText(/The backup folder is unavailable/)).toBeTruthy();
   expect(screen.queryByText(/preserved after uninstalling/)).toBeNull();
+});
+
+async function openSelectedFolder() {
+  jest.mocked(backups.listBackups).mockResolvedValue({
+    folder: "My backups", folderUnavailable: false, entries: [entry],
+  });
+  render(<BackupSettingsScreen onClose={jest.fn()} />);
+  await screen.findByText("My backups");
   press("Backup location");
+}
+
+it("keeps the active folder when its selected row is pressed", async () => {
+  await openSelectedFolder();
   expect(
     screen.getByRole("button", { name: "Custom folder", selected: true }),
   ).toBeTruthy();
   expect(screen.getByText("Selected folder")).toBeTruthy();
   press("Custom folder");
-  expect(backups.chooseBackupFolder).toHaveBeenCalledTimes(1);
+  expect(backups.chooseBackupFolder).not.toHaveBeenCalled();
+});
+
+it("opens the folder picker through Change folder", async () => {
+  await openSelectedFolder();
   press("Change folder");
-  await waitFor(() => expect(backups.chooseBackupFolder).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(backups.chooseBackupFolder).toHaveBeenCalledTimes(1));
   await screen.findByRole("button", { name: "Backup location", disabled: false });
-  press("Backup location");
+});
+
+it("switches the selected location back to app storage", async () => {
+  await openSelectedFolder();
   press("App storage");
   expect(backups.useLocalBackupStorage).toHaveBeenCalledTimes(1);
   await screen.findByRole("button", {
