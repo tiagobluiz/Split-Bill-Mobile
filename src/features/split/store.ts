@@ -42,6 +42,7 @@ import {
   savePersonAndLinkedRecords,
   saveParticipantGroup,
   type DraftRecord,
+  type SaveRecordOptions,
   type OwnerProfilePatch,
 } from "../../storage/records";
 import { deleteParticipantGroup, getGroups, getPeople, saveDirectoryPerson } from "../../storage/directory";
@@ -305,7 +306,7 @@ function resolveParticipantPerson(participant: ParticipantsValue[number], settin
     : { participant, created: null, restorePersonId: null };
 }
 
-async function persistRecord(record: DraftRecord, pendingPeople: SavedPerson[] = [], rollbackRecord: DraftRecord = record, restorePersonIds: string[] = [], incrementGroupUsageId?: string) {
+async function persistRecord(record: DraftRecord, pendingPeople: SavedPerson[] = [], rollbackRecord: DraftRecord = record, options?: SaveRecordOptions) {
   let writeState = recordWriteStates.get(record.id);
   if (!writeState) {
     writeState = { nextSequence: 0, outstanding: 0, confirmedSequence: 0, confirmedRecord: rollbackRecord };
@@ -325,13 +326,11 @@ async function persistRecord(record: DraftRecord, pendingPeople: SavedPerson[] =
     if (pending) pending.references += 1;
   }
   try {
-    const saved = restorePersonIds.length
-      ? await saveRecord(record, referencedPending, restorePersonIds, incrementGroupUsageId)
-      : incrementGroupUsageId
-        ? await saveRecord(record, referencedPending, [], incrementGroupUsageId)
-        : referencedPending.length
-          ? await saveRecord(record, referencedPending)
-          : await saveRecord(record);
+    const saved = options
+      ? await saveRecord(record, referencedPending, options)
+      : referencedPending.length
+        ? await saveRecord(record, referencedPending)
+        : await saveRecord(record);
     writeState = recordWriteStates.get(record.id)!;
     if (sequence >= writeState.confirmedSequence) {
       writeState.confirmedSequence = sequence;
@@ -683,6 +682,7 @@ async function withOptimisticActiveRecord(
   get: () => SplitStore,
   mutator: (record: DraftRecord) => DraftRecord,
   recordId?: string,
+  options?: SaveRecordOptions,
 ) {
   if (restoringReminderJobs || reminderRefreshPending) await waitForFreshReminders();
   const mutation = getActiveRecordMutation(get, mutator, recordId);
@@ -695,7 +695,7 @@ async function withOptimisticActiveRecord(
     records: nextRecords(get().records, nextRecord),
   });
 
-  await persistRecord(nextRecord, [], active);
+  await persistRecord(nextRecord, [], active, options);
   await Promise.allSettled(
     removedNotificationIds.map((notificationId) =>
       cancelReminder(notificationId),
@@ -1287,7 +1287,7 @@ export const useSplitStore = create<SplitStore>((set, get) => ({
     );
     if (!mutation || mutation.active.id !== before.id) return;
     set({ activeRecordId: recordId ? get().activeRecordId : mutation.nextRecord.id, records: nextRecords(get().records, mutation.nextRecord) });
-    await persistRecord(mutation.nextRecord, [], before, [], groupId);
+    await persistRecord(mutation.nextRecord, [], before, { incrementGroupUsageId: groupId });
     await Promise.allSettled(mutation.removedNotificationIds.map((notificationId) => cancelReminder(notificationId)));
   },
   async addTag(label, icon, color) {
@@ -1420,7 +1420,8 @@ export const useSplitStore = create<SplitStore>((set, get) => ({
     set({ records: nextRecords(get().records, nextRecord) });
     const nextReminderIds = listReminderNotificationIds(nextRecord.reminderState);
     const removedReminderIds = [...listReminderNotificationIds(target.reminderState)].filter((id) => !nextReminderIds.has(id));
-    await persistRecord(nextRecord, [...pending.values()], target, [...restorePersonIds]);
+    const options = restorePersonIds.size ? { restorePersonIds: [...restorePersonIds] } : undefined;
+    await persistRecord(nextRecord, [...pending.values()], target, options);
     await Promise.allSettled(removedReminderIds.map((notificationId) => cancelReminder(notificationId)));
   },
   async setPayer(participantId, recordId) {
@@ -1873,7 +1874,7 @@ export const useSplitStore = create<SplitStore>((set, get) => ({
           draft.values,
         );
         draft.reminderState = createEmptyReminderState();
-      }), recordId,
+      }), recordId, { cancelPendingReminders: true },
     );
   },
   async revertBillPaid(recordId) {

@@ -456,6 +456,54 @@ describe("portable backups with SQLite and persistent files", () => {
     rmSync(base, { recursive: true, force: true });
   });
 
+  // A 1x1 grayscale JPEG, including the complete scan.
+  const jpeg = Buffer.from(
+    "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAA//EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AJ//Z",
+    "base64",
+  );
+
+  function encodeJpeg(photo: Uint8Array) {
+    const data = fixture();
+    const path = "photos/1.jpg";
+    data.people[0].photoUri = path;
+    data.participantGroups[0].photoUri = path;
+    data.records[0].values.invoicePhotoUri = path;
+    return format.encodeBackup({
+      data, createdAt: time, kind: "manual",
+      photos: new Map([[path, photo]]),
+    });
+  }
+
+  test("preserves trailing JPEG bytes during a round trip", () => {
+    const original = Uint8Array.from([...jpeg, 0x00, 0x01]);
+    const archive = format.decodeBackup(encodeJpeg(original));
+    expect(archive.photos.get("photos/1.jpg")).toEqual(original);
+  });
+
+  test("rejects a JPEG when only its APP1 thumbnail has an end marker", () => {
+    const app1 = [0xff, 0xe1, 0, jpeg.length + 2, ...jpeg];
+    const truncated = Uint8Array.from([...jpeg.subarray(0, 2), ...app1, ...jpeg.subarray(2, -2)]);
+    expect(() => encodeJpeg(truncated)).toThrow("invalid");
+  });
+
+  test("rejects a JPEG with a segment length that runs past the scan", () => {
+    const invalid = Uint8Array.from(jpeg);
+    invalid.set([0xff, 0xff], 4);
+    expect(() => encodeJpeg(invalid)).toThrow("invalid");
+  });
+
+  test("accepts JPEG scan data with stuffed bytes and restart markers", () => {
+    const bytes = Uint8Array.from([
+      ...jpeg.subarray(0, -2), 0xff, 0x00, 0xd9, 0xff, 0xd0, 0xff, 0xd9, 0,
+    ]);
+    expect(format.decodeBackup(encodeJpeg(bytes)).photos.get("photos/1.jpg")).toEqual(bytes);
+  });
+
+  test("rejects a JPEG when a stuffed FF is followed by D9 but the end marker is missing", () => {
+    const bytes = Uint8Array.from([...jpeg.subarray(0, -2), 0xff, 0x00, 0xd9]);
+    expect(() => encodeJpeg(bytes)).toThrow("invalid");
+  });
+
   function encode(data = fixture(), photo = png) {
     return format.encodeBackup({
       data,
@@ -464,6 +512,61 @@ describe("portable backups with SQLite and persistent files", () => {
       photos: new Map([["photos/1.png", photo]]),
     });
   }
+
+  async function restoreWithUnpaidReminder(data = fixture()) {
+    await boot();
+    const split = data.records[0];
+    split.settlementState.settledParticipantIds = [];
+    native.permission.mockResolvedValue({ granted: false });
+    await service.restoreBackup(format.decodeBackup(encode(data)), passphrase);
+    const { useSplitStore } = require("./store") as typeof import("./store");
+    const { reconcileBackupReminders } = require("./backupReminders") as typeof import("./backupReminders");
+    useSplitStore.setState({ ready: true });
+    await useSplitStore.getState().openRecord(split.id);
+    await reconcileBackupReminders("en");
+    return { store: useSplitStore.getState(), reconcileBackupReminders, id: split.id };
+  }
+
+  test("keeps a paid split's deferred notification canceled after permission returns", async () => {
+    const { store, reconcileBackupReminders, id } = await restoreWithUnpaidReminder();
+    await store.markBillPaid(id);
+    native.permission.mockResolvedValue({ granted: true });
+    await reconcileBackupReminders("en");
+    expect(native.schedule).not.toHaveBeenCalled();
+  }, 30000);
+
+  test("does not export the canceled split reminder while permission is denied", async () => {
+    const { store, id } = await restoreWithUnpaidReminder();
+    await store.markBillPaid(id);
+    const entry = await createManualCopy();
+    const backup = await unlock(await service.openBackup(entry));
+    const paid = backup.data.records.find((record) => record.id === id);
+    expect(paid).toBeDefined();
+    expect(paid?.reminders).toEqual({ participantDebtReminders: {} });
+  }, 30000);
+
+  test("keeps the pending reminder if payment fails to commit", async () => {
+    const { store, reconcileBackupReminders, id } = await restoreWithUnpaidReminder();
+    failingSql = "UPDATE backup_reminder_jobs";
+    await expect(store.markBillPaid(id)).rejects.toThrow("injected SQL failure");
+    failingSql = null;
+    const records = require("../../storage/records") as typeof import("../../storage/records");
+    expect((await records.getRecordById(id))?.settlementState.settledParticipantIds).toEqual([]);
+    native.permission.mockResolvedValue({ granted: true });
+    await reconcileBackupReminders("en");
+    expect(native.schedule).toHaveBeenCalledTimes(1);
+  }, 30000);
+
+  test("paying one split leaves another split's pending job intact", async () => {
+    const data = fixture();
+    data.records.push({ ...data.records[0], id: "another-meal" });
+    const { store, reconcileBackupReminders, id } = await restoreWithUnpaidReminder(data);
+    await store.markBillPaid(id);
+    native.permission.mockResolvedValue({ granted: true });
+    await reconcileBackupReminders("en");
+    expect(native.schedule).toHaveBeenCalledTimes(1);
+    expect(native.schedule.mock.calls[0][0].content.data.draftId).toBe("another-meal");
+  }, 30000);
 
   async function seedSource() {
     await boot();

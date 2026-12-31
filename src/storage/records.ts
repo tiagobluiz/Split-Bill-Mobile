@@ -547,8 +547,31 @@ export async function removeSplitTagAndUpdateSettings(tagId: string, settings: A
   });
 }
 
-export async function saveRecord(record: DraftRecord, pendingPeople: SavedPerson[] = [], restorePersonIds: string[] = [], incrementGroupUsageId?: string) {
-  const saved = await withDatabaseTransaction((tx) => writeRecords(tx, [record], pendingPeople, restorePersonIds, incrementGroupUsageId));
+export type SaveRecordOptions = {
+  restorePersonIds?: string[];
+  incrementGroupUsageId?: string;
+  cancelPendingReminders?: boolean;
+};
+
+export async function saveRecord(record: DraftRecord, pendingPeople: SavedPerson[] = [], options: SaveRecordOptions = {}) {
+  const saved = await withDatabaseTransaction(async (tx) => {
+    const result = await writeRecords(tx, [record], pendingPeople, options.restorePersonIds, options.incrementGroupUsageId);
+    if (options.cancelPendingReminders) {
+      // Only restored installations have this queue. A previous attempt may already
+      // have scheduled the native ID, so retain it for cancellation on the next pass.
+      const queue = await tx.getFirstAsync(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'backup_reminder_jobs'",
+      );
+      if (queue) {
+        await tx.runAsync(
+          `UPDATE backup_reminder_jobs SET payload = json_object('action', 'cancel', 'id', id)
+           WHERE json_extract(payload, '$.action') = 'schedule' AND json_extract(payload, '$.splitId') = ?`,
+          [record.id],
+        );
+      }
+    }
+    return result;
+  });
   return { record: saved.records[0], people: saved.people, groupUsage: saved.groupUsage };
 }
 

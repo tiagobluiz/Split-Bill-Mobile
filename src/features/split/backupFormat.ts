@@ -267,13 +267,47 @@ export function photoExtension(bytes: Uint8Array) {
   return null;
 }
 
+// JPEG ends at the outer EOI, even if the camera appended other data.
+// Skip length-delimited metadata (which can contain a complete thumbnail).
+function hasJpegEnd(bytes: Uint8Array) {
+  let offset = 2; // The signature check already consumed SOI.
+  let inScan = false;
+  let sawScan = false;
+  while (offset < bytes.length) {
+    if (bytes[offset] !== 0xff) {
+      if (!inScan) return false;
+      offset++;
+      continue;
+    }
+    while (bytes[offset] === 0xff) offset++;
+    if (offset >= bytes.length) return false;
+    const marker = bytes[offset++];
+    if (marker === 0xd9) return sawScan;
+    if (marker === 0xd8) return false;
+    if (marker === 0x00 || (marker >= 0xd0 && marker <= 0xd7)) {
+      // Stuffed FF bytes and restart markers are part of the current scan.
+      if (!inScan) return false;
+      continue;
+    }
+    if (marker === 0x01) continue; // Standalone TEM marker.
+    if (offset + 2 > bytes.length) return false;
+    const length = bytes[offset] * 256 + bytes[offset + 1];
+    if (length < 2 || offset + length > bytes.length) return false;
+    offset += length;
+    // DNL can occur inside scan data. Progressive images can have many scans.
+    if (marker !== 0xdc) inScan = marker === 0xda;
+    if (inScan) sawScan = true;
+  }
+  return false;
+}
+
 // Some mobile decoders tolerate a truncated image and display only part of it.
 function completePhoto(bytes: Uint8Array, extension: string) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
   const end = bytes.length - 1;
   switch (extension) {
     case "jpg":
-      return bytes.length > 4 && bytes[end - 1] === 0xff && bytes[end] === 0xd9;
+      return hasJpegEnd(bytes);
     case "gif":
       return bytes.length > 13 && bytes[end] === 0x3b;
     case "webp":
