@@ -205,22 +205,26 @@ function mapRow(row: DatabaseRow): DraftRecord | null {
 }
 
 export async function listRecords() {
-  const rows = await withAppDatabaseRetry((db) =>
-    db.getAllAsync<DatabaseRow>(
-      "SELECT id, status, step, payload, created_at, updated_at, completed_at FROM split_records"
-    )
-  );
-  return rows.map(mapRow).filter((row): row is DraftRecord => Boolean(row)).sort((left, right) => compareSplitDates(left, right, true));
+  return (await withAppDatabaseRetry(readRecords)).sort((left, right) => compareSplitDates(left, right, true));
 }
 
-export async function getRecordById(id: string) {
-  const row = await withAppDatabaseRetry((db) =>
-    db.getFirstAsync<DatabaseRow>(
-      "SELECT id, status, step, payload, created_at, updated_at, completed_at FROM split_records WHERE id = ?",
-      [id]
-    )
+export async function readRecords(db: SQLiteDatabase) {
+  const rows = await db.getAllAsync<DatabaseRow>(
+    "SELECT id, status, step, payload, created_at, updated_at, completed_at FROM split_records"
+  );
+  return rows.map(mapRow).filter((row): row is DraftRecord => Boolean(row));
+}
+
+async function readRecordById(db: SQLiteDatabase, id: string) {
+  const row = await db.getFirstAsync<DatabaseRow>(
+    "SELECT id, status, step, payload, created_at, updated_at, completed_at FROM split_records WHERE id = ?",
+    [id],
   );
   return row ? mapRow(row) : null;
+}
+
+export function getRecordById(id: string) {
+  return withAppDatabaseRetry((db) => readRecordById(db, id));
 }
 
 /** Load only the records in a visible or background-processing batch. */
@@ -338,6 +342,18 @@ function toRawRow(record: DraftRecord): RawSplitRow {
   return { id: record.id, status: record.status, step: record.step,
     payload: JSON.stringify({ values: record.values, settlementState: record.settlementState ?? getDefaultSettlementState(), reminderState: record.reminderState ?? getDefaultReminderState() }),
     created_at: record.createdAt, updated_at: record.updatedAt, completed_at: record.completedAt ?? null };
+}
+
+export async function insertRestoredRecord(tx: SQLiteDatabase, record: IdentifiedRecord) {
+  const row = toRawRow(record);
+  const projection = JSON.stringify(createFinancialProjection(record));
+  await tx.runAsync(`INSERT INTO split_records
+    (id, status, step, payload, created_at, updated_at, completed_at, financial_projection)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  [row.id, row.status, row.step, row.payload, row.created_at, row.updated_at, row.completed_at, projection]);
+  await replacePersonMemberships(tx, record.id, record.values.participants.map((participant) => ({
+    splitId: record.id, participantId: participant.id, personId: participant.personId,
+  })));
 }
 
 async function writeRecords(tx: SQLiteDatabase, records: DraftRecord[], pendingPeople: SavedPerson[] = [], restorePersonIds: string[] = [], incrementGroupUsageId?: string) {
@@ -531,8 +547,31 @@ export async function removeSplitTagAndUpdateSettings(tagId: string, settings: A
   });
 }
 
-export async function saveRecord(record: DraftRecord, pendingPeople: SavedPerson[] = [], restorePersonIds: string[] = [], incrementGroupUsageId?: string) {
-  const saved = await withDatabaseTransaction((tx) => writeRecords(tx, [record], pendingPeople, restorePersonIds, incrementGroupUsageId));
+export type SaveRecordOptions = {
+  restorePersonIds?: string[];
+  incrementGroupUsageId?: string;
+  cancelPendingReminders?: boolean;
+};
+
+export async function saveRecord(record: DraftRecord, pendingPeople: SavedPerson[] = [], options: SaveRecordOptions = {}) {
+  const saved = await withDatabaseTransaction(async (tx) => {
+    const result = await writeRecords(tx, [record], pendingPeople, options.restorePersonIds, options.incrementGroupUsageId);
+    if (options.cancelPendingReminders) {
+      // Only restored installations have this queue. A previous attempt may already
+      // have scheduled the native ID, so retain it for cancellation on the next pass.
+      const queue = await tx.getFirstAsync(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'backup_reminder_jobs'",
+      );
+      if (queue) {
+        await tx.runAsync(
+          `UPDATE backup_reminder_jobs SET payload = json_object('action', 'cancel', 'id', id)
+           WHERE json_extract(payload, '$.action') = 'schedule' AND json_extract(payload, '$.splitId') = ?`,
+          [record.id],
+        );
+      }
+    }
+    return result;
+  });
   return { record: saved.records[0], people: saved.people, groupUsage: saved.groupUsage };
 }
 
@@ -604,7 +643,11 @@ export async function saveParticipantGroup(
 }
 
 export async function deleteRecord(id: string) {
-  await withDatabaseTransaction(async (tx) => {
+  return withDatabaseTransaction(async (tx) => {
+    // A restore job may have persisted new notification IDs even if the cache refresh failed.
+    const record = await readRecordById(tx, id);
+    if (!record) return null;
     await tx.runAsync("DELETE FROM split_records WHERE id = ?", [id]);
+    return record;
   });
 }

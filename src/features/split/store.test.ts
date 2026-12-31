@@ -19,6 +19,7 @@ function settingsFixture(view: Partial<SplitSettingsView>) {
 }
 
 type LoadedStore = {
+  restoredReminders: jest.Mock;
   membershipMocks: { listRecordIdsForPerson: jest.Mock; listLegacyRecordIdsForPerson: jest.Mock; listPersonNameConflicts: jest.Mock };
   storeModule: typeof import("./store");
   storageMocks: {
@@ -192,7 +193,11 @@ async function loadStore(options?: {
     ),
     saveRecord: jest.fn(async (_record?: any) => undefined),
     removeSplitTagAndUpdateSettings: jest.fn(async () => undefined),
-    deleteRecord: jest.fn(async () => undefined),
+    deleteRecord: jest.fn(async (id: string) =>
+      options?.recordById?.id === id
+        ? options.recordById
+        : options?.listRecords?.find((record) => record.id === id) ?? null,
+    ),
     initializeSettingsStorage: jest.fn(async () => undefined),
     getAppSettings: jest.fn(async () => fixture.settings),
     saveAppSettings: jest.fn(async (_settings?: any) => undefined),
@@ -368,6 +373,8 @@ async function loadStore(options?: {
     ...actualDomain,
     ...domainMocks,
   }));
+  const restoredReminders = jest.fn(async () => ({ pending: false, changed: false }));
+  jest.doMock("./backupReminders", () => ({ reconcileBackupReminders: restoredReminders }));
   jest.doMock("./reminders", () => ({
     ...jest.requireActual("./reminders"),
     ...reminderMocks,
@@ -381,6 +388,7 @@ async function loadStore(options?: {
 
   return {
     storeModule: storeModule!,
+    restoredReminders,
     storageMocks,
     membershipMocks,
     domainMocks,
@@ -631,6 +639,66 @@ describe("split store", () => {
     expect(storeModule.useSplitStore.getState().records.find((record) => record.id === "second")).toBe(second);
   });
 
+  it.each([
+    ["active", false],
+    ["by ID", false],
+    ["active", true],
+    ["by ID", true],
+  ] as const)("preserves restored reminder IDs when editing a loaded split %s (refresh failed: %s)", async (edit, refreshFails) => {
+    const record = createRecord({ id: "restored" });
+    const refreshed = { ...record, reminderState: {
+      participantDebtReminders: {},
+      splitReminder: {
+        notificationId: "restored-id",
+        scheduledForIso: "2099-01-01T10:00:00Z",
+        createdAt: record.createdAt,
+        updatedAt: record.updatedAt,
+      },
+    } };
+    const { storeModule, storageMocks, restoredReminders } = await loadReadyStore({ record, recordById: refreshed });
+    if (refreshFails) storageMocks.getRecordById.mockRejectedValueOnce(new Error("refresh failed"));
+    const started = createDeferred();
+    const scheduled = createDeferred();
+    restoredReminders.mockImplementationOnce(async () => {
+      started.resolve();
+      await scheduled.promise;
+      return { changed: true, pending: false };
+    });
+    const state = storeModule.useSplitStore.getState();
+    const reconciling = state.reconcileReminders();
+    await started.promise;
+    const editing = edit === "active" ? state.setStep(2) : state.markCompleted(record.id);
+    expect(storageMocks.saveRecord).not.toHaveBeenCalled();
+    scheduled.resolve();
+    if (refreshFails) await expect(reconciling).rejects.toThrow("refresh failed");
+    else await reconciling;
+    await editing;
+    expect(storageMocks.saveRecord.mock.calls.at(-1)?.[0].reminderState.splitReminder.notificationId).toBe("restored-id");
+    expect(storeModule.useSplitStore.getState().records[0].reminderState?.splitReminder?.notificationId).toBe("restored-id");
+  });
+
+  it("blocks stale edits until all restored reminder IDs can be reloaded", async () => {
+    const first = createRecord({ id: "first" });
+    const second = createRecord({ id: "second" });
+    const { storeModule, storageMocks, restoredReminders, reminderMocks } =
+      await loadReadyStore({ listRecords: [first, second] });
+    const state = storeModule.useSplitStore.getState();
+    restoredReminders.mockResolvedValueOnce({ changed: true, pending: false });
+    const restored = { ...first, reminderState: {
+      participantDebtReminders: {},
+      splitReminder: { notificationId: "restored-id", scheduledForIso: "2099-01-01T10:00:00Z" },
+    } };
+    storageMocks.getRecordById.mockResolvedValueOnce(restored)
+      .mockRejectedValueOnce(new Error("second read failed"))
+      .mockRejectedValueOnce(new Error("still unavailable"));
+    await expect(state.reconcileReminders()).rejects.toThrow("second read failed");
+    await expect(state.setStep(2)).rejects.toThrow("still unavailable");
+    expect(storageMocks.saveRecord).not.toHaveBeenCalled();
+    storageMocks.getRecordById.mockResolvedValueOnce(restored);
+    await state.clearSplitReminder(first.id);
+    expect(reminderMocks.cancelReminder).toHaveBeenCalledWith("restored-id");
+  });
+
   it("retries reminder reconciliation without overwriting a concurrent edit", async () => {
     const first = createRecord({ id: "first" });
     const { storeModule, storageMocks, reminderMocks } = await loadReadyStore({ record: first });
@@ -644,6 +712,40 @@ describe("split store", () => {
     expect(storeModule.useSplitStore.getState().records[0].values.splitName).toBe("Edited");
     expect(storageMocks.saveRecord).not.toHaveBeenCalled();
     expect(reminderMocks.reconcileScheduledReminders).toHaveBeenCalledTimes(2);
+  });
+
+  it("waits for reminder reconciliation before loading a split", async () => {
+    const record = createRecord({ id: "waiting" });
+    const { storeModule, storageMocks, reminderMocks } = await loadReadyStore({ recordById: record });
+    storeModule.useSplitStore.setState({ records: [], activeRecordId: null });
+    const deferred = createDeferred<any>();
+    reminderMocks.reconcileScheduledReminders.mockReturnValueOnce(deferred.promise);
+    const reconciling = storeModule.useSplitStore.getState().reconcileReminders();
+    const opening = storeModule.useSplitStore.getState().openRecord("waiting");
+    expect(storageMocks.getRecordById).not.toHaveBeenCalled();
+    deferred.resolve({ records: [], changed: false, changedRecordIds: [] });
+    await reconciling;
+    expect((await opening)?.id).toBe("waiting");
+    expect(storageMocks.getRecordById).toHaveBeenCalledWith("waiting");
+  });
+
+  it.each(["openRecord", "loadRecord"] as const)("reloads a split when reconciliation finishes during %s", async (method) => {
+    const original = createRecord({ id: "waiting" });
+    const refreshed = { ...original, values: { ...original.values, splitName: "Refreshed" } };
+    const { storeModule, storageMocks, reminderMocks } = await loadReadyStore({ recordById: refreshed });
+    storeModule.useSplitStore.setState({ records: [], activeRecordId: null });
+    const read = createDeferred<any>();
+    storageMocks.getRecordById.mockReturnValueOnce(read.promise);
+    const opening = storeModule.useSplitStore.getState()[method]("waiting");
+    await Promise.resolve();
+    await Promise.resolve();
+    const deferred = createDeferred<any>();
+    reminderMocks.reconcileScheduledReminders.mockReturnValueOnce(deferred.promise);
+    const reconciling = storeModule.useSplitStore.getState().reconcileReminders();
+    deferred.resolve({ records: [], changed: false, changedRecordIds: [] });
+    await reconciling;
+    read.resolve(original);
+    expect((await opening)?.values.splitName).toBe("Refreshed");
   });
 
   it("deletes an item from the requested draft after another draft becomes active", async () => {
@@ -1582,12 +1684,52 @@ describe("split store", () => {
     );
   });
 
+  it.each([false, true])("cancels the persisted notification during deletion (cache refresh failed: %s)", async (refreshFails) => {
+    const record = createRecord({ id: "deleting" });
+    const refreshed = {
+      ...record,
+      reminderState: {
+        participantDebtReminders: {},
+        splitReminder: {
+          notificationId: "restored-before-delete",
+          scheduledForIso: "2099-01-01T10:00:00Z",
+          createdAt: record.createdAt,
+          updatedAt: record.updatedAt,
+        },
+      },
+    };
+    const { storeModule, storageMocks, reminderMocks, restoredReminders } =
+      await loadReadyStore({ record, recordById: refreshed });
+    if (refreshFails) storageMocks.getRecordById.mockRejectedValueOnce(new Error("refresh failed"));
+    const started = createDeferred();
+    const scheduled = createDeferred();
+    restoredReminders.mockImplementationOnce(async () => {
+      started.resolve();
+      await scheduled.promise;
+      return { changed: true, pending: false };
+    });
+    const state = storeModule.useSplitStore.getState();
+    const reconciling = state.reconcileReminders();
+    await started.promise;
+    const deleting = state.removeRecord(record.id);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(storageMocks.deleteRecord).not.toHaveBeenCalled();
+    scheduled.resolve();
+    if (refreshFails) await expect(reconciling).rejects.toThrow("refresh failed");
+    else await reconciling;
+    await deleting;
+    expect(storageMocks.deleteRecord).toHaveBeenCalledWith(record.id);
+    expect(reminderMocks.cancelReminderState).toHaveBeenCalledWith(refreshed.reminderState);
+    expect(storeModule.useSplitStore.getState().records).toHaveLength(0);
+  });
+
   it("cleans up reminders for a deleted split that is not loaded in memory", async () => {
     const archived = createRecord({ id: "archived" });
     const { storeModule, storageMocks, reminderMocks } = await loadStore({ recordById: archived });
     storeModule.useSplitStore.setState({ ready: true, records: [], activeRecordId: null });
     await storeModule.useSplitStore.getState().removeRecord("archived");
-    expect(storageMocks.getRecordById).toHaveBeenCalledWith("archived");
+    expect(storageMocks.getRecordById).not.toHaveBeenCalled();
     expect(reminderMocks.cancelReminderState).toHaveBeenCalledWith(archived.reminderState);
     expect(storageMocks.deleteRecord).toHaveBeenCalledWith("archived");
   });

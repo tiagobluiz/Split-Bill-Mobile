@@ -1,4 +1,5 @@
 import * as FileSystem from "expo-file-system/legacy";
+import { waitForBackupPhotos } from "./backupPhotoReads";
 import * as ImagePicker from "expo-image-picker";
 import * as ImageManipulator from "expo-image-manipulator";
 import { Alert, Platform } from "react-native";
@@ -116,6 +117,7 @@ export async function removeInvoicePhoto(uri?: string | null) {
   const relativePath = getInvoicePhotoRelativePath(uri);
   if (!relativePath || !FileSystem.documentDirectory) return;
   const resolvedUri = resolveInvoicePhotoUri(relativePath, FileSystem.documentDirectory);
+  await waitForBackupPhotos();
   if (resolvedUri) await FileSystem.deleteAsync(resolvedUri, { idempotent: true }).catch(() => undefined);
 }
 

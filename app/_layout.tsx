@@ -1,6 +1,6 @@
 import "react-native-gesture-handler";
-import { useEffect, useState } from "react";
-import { AppState, Pressable, Text, View } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { AppState, Platform, Pressable, Text, View } from "react-native";
 import { Stack, router } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import * as SplashScreen from "expo-splash-screen";
@@ -9,7 +9,8 @@ import { useFonts, Inter_400Regular, Inter_500Medium, Inter_600SemiBold, Inter_7
 import { PublicSans_700Bold, PublicSans_900Black } from "@expo-google-fonts/public-sans";
 
 import { AppThemeProvider } from "../src/theme/provider";
-import { useSplitStore } from "../src/features/split/store";
+import { getBackupRevision, useSplitStore } from "../src/features/split/store";
+import { readReminderGeneration } from "../src/storage/reminderGeneration";
 import { PALETTE } from "../src/theme/palette";
 import { getDefaultTranslationSettings, t, translateWithSettings } from "../src/i18n";
 import { LocalizationProvider } from "../src/i18n/provider";
@@ -52,21 +53,78 @@ function reportBootstrapFailure(error: unknown, attempt: "initial" | "retry") {
   return message;
 }
 
-function useNotificationObserver(onReminderSignal?: () => Promise<void> | void) {
+function useNotificationObserver(restoringBackup: boolean, onReminderSignal?: () => Promise<void> | void) {
+  const restoreInProgress = useRef(restoringBackup);
+  const restoreStartRevision = useRef(getBackupRevision());
+  const pendingReminder = useRef<{ route: string; revision: number; generation: unknown } | null>(null);
+  if (restoringBackup && !restoreInProgress.current) restoreStartRevision.current = getBackupRevision();
+  restoreInProgress.current = restoringBackup;
+  useEffect(() => {
+    if (restoringBackup || !pendingReminder.current) return;
+    const pending = pendingReminder.current;
+    let active = true;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let retryOnActive: ReturnType<typeof AppState.addEventListener> | undefined;
+    const isCurrent = () => active && !restoreInProgress.current && pendingReminder.current === pending;
+    const validate = async (retry = true) => {
+      let generation: string | null;
+      try {
+        generation = await readReminderGeneration();
+      } catch {
+        if (!isCurrent()) return;
+        if (retry) {
+          retryTimer = setTimeout(() => void validate(false), 500);
+        } else {
+          retryOnActive = AppState.addEventListener("change", (state) => {
+            if (state !== "active") return;
+            retryOnActive?.remove();
+            if (isCurrent()) void validate();
+          });
+        }
+        return;
+      }
+      // Another restore can interrupt this read. Its completion will retry the same tap.
+      if (!isCurrent()) return;
+      pendingReminder.current = null;
+      if (pending.revision === getBackupRevision() && pending.generation === generation) {
+        router.push(pending.route);
+      }
+    };
+    void validate();
+    void onReminderSignal?.();
+    return () => {
+      active = false;
+      clearTimeout(retryTimer);
+      retryOnActive?.remove();
+    };
+  }, [restoringBackup, onReminderSignal]);
   useEffect(() => {
     const reconcileReminders = () => {
       void onReminderSignal?.();
     };
-    const redirectToReminder = (urlCandidate: unknown) => {
-      const targetRoute = normalizeInternalRoute(urlCandidate);
+    const redirectToReminder = async (data?: Record<string, unknown>) => {
+      const targetRoute = normalizeInternalRoute(data?.url);
+      if (restoreInProgress.current) {
+        if (targetRoute) pendingReminder.current = { route: targetRoute, revision: restoreStartRevision.current, generation: data?.reminderGeneration ?? null };
+        return;
+      }
       if (targetRoute) {
+        pendingReminder.current = null;
+        const revision = getBackupRevision();
+        const generation = await readReminderGeneration().catch(() => undefined);
+        if (generation === undefined || generation !== (data?.reminderGeneration ?? null) ||
+            revision !== getBackupRevision()) return;
+        if (restoreInProgress.current) {
+          pendingReminder.current = { route: targetRoute, revision, generation };
+          return;
+        }
         router.push(targetRoute);
       }
       reconcileReminders();
     };
 
     void Notifications.getLastNotificationResponseAsync().then((response) => {
-      redirectToReminder(response?.notification.request.content.data?.url);
+      void redirectToReminder(response?.notification.request.content.data);
       if (
         response &&
         typeof Notifications.clearLastNotificationResponseAsync === "function"
@@ -77,7 +135,7 @@ function useNotificationObserver(onReminderSignal?: () => Promise<void> | void) 
 
     const responseSubscription =
       Notifications.addNotificationResponseReceivedListener((response) => {
-        redirectToReminder(response.notification.request.content.data?.url);
+        void redirectToReminder(response.notification.request.content.data);
       });
     const receivedSubscription =
       typeof Notifications.addNotificationReceivedListener === "function"
@@ -104,9 +162,11 @@ function useNotificationObserver(onReminderSignal?: () => Promise<void> | void) 
 
 export default function RootLayout() {
   const reconcileReminders = useSplitStore((state) => state.reconcileReminders);
-  useNotificationObserver(reconcileReminders);
+  const restoringBackup = useSplitStore((state) => state.restoringBackup === true);
+  useNotificationObserver(restoringBackup, reconcileReminders);
   const bootstrap = useSplitStore((state) => state.bootstrap);
   const ready = useSplitStore((state) => state.ready);
+  const profileSetupCompleted = useSplitStore((state) => state.profileSetupCompleted);
   const settings = useSplitStore((state) => state.settings);
   const [bootstrapFailed, setBootstrapFailed] = useState(false);
   const [bootstrapErrorMessage, setBootstrapErrorMessage] = useState<
@@ -128,6 +188,17 @@ export default function RootLayout() {
       setBootstrapFailed(true);
     });
   }, [bootstrap]);
+
+  useEffect(() => {
+    if (!ready || !profileSetupCompleted || restoringBackup || Platform.OS === "web") return;
+    const check = () => {
+      const { runAutomaticBackup } = require("../src/features/split/backups") as typeof import("../src/features/split/backups");
+      void runAutomaticBackup().catch(() => undefined);
+    };
+    check();
+    const subscription = AppState.addEventListener("change", (state) => { if (state === "active") check(); });
+    return () => subscription.remove();
+  }, [ready, profileSetupCompleted, restoringBackup]);
 
   useEffect(() => {
     if (fontsLoaded && (ready || bootstrapFailed)) {

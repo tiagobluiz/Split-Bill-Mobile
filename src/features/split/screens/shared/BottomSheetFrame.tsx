@@ -111,8 +111,9 @@ export function BottomSheetFrame({
           </KeyboardAvoidingView>
         ) : contentOverride ?? (avoidKeyboard ? (
           <KeyboardAvoidingView
-            behavior={Platform.OS === "ios" ? "padding" : "height"}
-            style={{ width: "100%", maxHeight: "96%", alignItems: "center" }}
+            behavior="padding"
+            pointerEvents="box-none"
+            style={{ flex: 1, width: "100%", alignItems: "center", justifyContent: "flex-end" }}
           >
             {sheetContent}
           </KeyboardAvoidingView>

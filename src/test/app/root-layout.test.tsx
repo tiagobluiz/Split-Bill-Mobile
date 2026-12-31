@@ -1,8 +1,18 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 
+const mockRunAutomaticBackup = jest.fn(async () => undefined);
+jest.mock("../../features/split/backups", () => ({
+  runAutomaticBackup: () => mockRunAutomaticBackup(),
+}));
+
 const mockUseFonts = jest.fn();
 const mockListeners = new Set<() => void>();
 const mockRouterPush = jest.fn();
+let mockBackupRevision = 0;
+const mockReadGeneration = jest.fn(async (): Promise<string | null> => null);
+jest.mock("../../storage/reminderGeneration", () => ({
+  readReminderGeneration: () => mockReadGeneration(),
+}));
 const mockRecordError = jest.fn();
 const mockStack = jest.fn((_props: any) => {
   const { Text } = require("react-native");
@@ -20,6 +30,8 @@ const mockAddNotificationResponseReceivedListener = jest.fn(
 
 const mockStoreState = {
   ready: false,
+  profileSetupCompleted: false,
+  restoringBackup: false,
   bootstrap: jest.fn(async () => undefined),
   settings: {
     language: "en", },
@@ -69,6 +81,7 @@ jest.mock("../../features/split/store", () => {
   const React = require("react");
 
   return {
+    getBackupRevision: () => mockBackupRevision,
     useSplitStore: jest.fn((selector: (value: any) => any) =>
       React.useSyncExternalStore(
         (listener: () => void) => {
@@ -114,8 +127,61 @@ describe("root layout", () => {
     });
     mockListeners.clear();
     mockStoreState.ready = false;
+    mockStoreState.profileSetupCompleted = false;
+    mockRunAutomaticBackup.mockClear();
+    mockStoreState.restoringBackup = false;
+    mockBackupRevision = 0;
+    mockReadGeneration.mockReset().mockResolvedValue(null);
     mockStoreState.bootstrap.mockReset();
     mockStoreState.bootstrap.mockImplementation(async () => undefined);
+  });
+
+  it("checks automatic backups on a ready launch", () => {
+    mockStoreState.ready = true;
+    mockStoreState.profileSetupCompleted = true;
+    mockUseFonts.mockReturnValue([true]);
+    render(<RootLayout />);
+    expect(mockRunAutomaticBackup).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["ready", "profileSetupCompleted", "restoringBackup"] as const)(
+    "delays automatic checks until %s allows them",
+    (flag) => {
+      mockStoreState.ready = true;
+      mockStoreState.profileSetupCompleted = true;
+      mockUseFonts.mockReturnValue([true]);
+      mockStoreState[flag] = flag === "restoringBackup";
+      render(<RootLayout />);
+      expect(mockRunAutomaticBackup).not.toHaveBeenCalled();
+      act(() => {
+        mockStoreState[flag] = flag !== "restoringBackup";
+        notifyStore();
+      });
+      expect(mockRunAutomaticBackup).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("checks again only when returning to the foreground", () => {
+    const { AppState } = require("react-native") as typeof import("react-native");
+    const alreadyMocked = jest.isMockFunction(AppState.addEventListener);
+    const subscriptions = jest.spyOn(AppState, "addEventListener");
+    subscriptions.mockClear();
+    try {
+      mockStoreState.ready = true;
+      mockStoreState.profileSetupCompleted = true;
+      mockUseFonts.mockReturnValue([true]);
+      render(<RootLayout />);
+      const listeners = subscriptions.mock.calls
+        .filter(([event]) => event === "change")
+        .map(([, listener]) => listener as (state: string) => void);
+      mockRunAutomaticBackup.mockClear();
+      act(() => listeners.forEach((listener) => listener("background")));
+      expect(mockRunAutomaticBackup).not.toHaveBeenCalled();
+      act(() => listeners.forEach((listener) => listener("active")));
+      expect(mockRunAutomaticBackup).toHaveBeenCalledTimes(1);
+    } finally {
+      if (!alreadyMocked) subscriptions.mockRestore();
+    }
   });
 
   it("boots the store and waits until fonts and state are ready", () => {
@@ -163,6 +229,111 @@ describe("root layout", () => {
     await waitFor(() => {
       expect(mockRouterPush).toHaveBeenCalledWith("/split/draft-1/results");
     });
+  });
+
+  it.each([false, true])("defers reminder taps during restore (restore succeeds: %s)", async (succeeds) => {
+    mockStoreState.ready = true;
+    mockStoreState.restoringBackup = true;
+    mockUseFonts.mockReturnValue([true]);
+    render(<RootLayout />);
+    const listener = mockAddNotificationResponseReceivedListener.mock.calls[0][0];
+    if (succeeds) mockBackupRevision++;
+    act(() => listener({ notification: { request: { content: { data: { url: "/split/draft-1/results" } } } } }));
+    expect(mockRouterPush).not.toHaveBeenCalled();
+    act(() => {
+      mockStoreState.restoringBackup = false;
+      notifyStore();
+    });
+    if (succeeds) expect(mockRouterPush).not.toHaveBeenCalled();
+    else await waitFor(() => expect(mockRouterPush).toHaveBeenCalledWith("/split/draft-1/results"));
+  });
+
+  it.each(["unchanged", "new revision", "new generation", "unmount", "foreground"])(
+    "retries a failed reminder read after restore and validates the tap (%s)",
+    async (outcome) => {
+      jest.useFakeTimers();
+      const { AppState } = require("react-native") as typeof import("react-native");
+      const alreadyMocked = jest.isMockFunction(AppState.addEventListener);
+      const subscriptions = jest.spyOn(AppState, "addEventListener");
+      try {
+        mockStoreState.ready = true;
+        mockStoreState.restoringBackup = true;
+        mockUseFonts.mockReturnValue([true]);
+        mockReadGeneration.mockRejectedValueOnce(new Error("Database busy"));
+        if (outcome === "foreground") mockReadGeneration.mockRejectedValueOnce(new Error("Still busy"));
+        const view = render(<RootLayout />);
+        const listener = mockAddNotificationResponseReceivedListener.mock.calls[0][0];
+        act(() => listener({ notification: { request: { content: { data: { url: "/split/draft-1/results" } } } } }));
+        await act(async () => {
+          mockStoreState.restoringBackup = false;
+          notifyStore();
+        });
+        expect(mockReadGeneration).toHaveBeenCalledTimes(1);
+        expect(mockRouterPush).not.toHaveBeenCalled();
+        if (outcome === "new revision") mockBackupRevision++;
+        if (outcome === "new generation") mockReadGeneration.mockResolvedValue("replacement");
+        if (outcome === "unmount") view.unmount();
+        await act(async () => { jest.advanceTimersByTime(1000); });
+        if (outcome === "foreground") {
+          expect(mockRouterPush).not.toHaveBeenCalled();
+          const resume = subscriptions.mock.calls.at(-1)![1] as (state: "active") => void;
+          await act(async () => { resume("active"); });
+        }
+        const valid = outcome === "unchanged" || outcome === "foreground";
+        expect(mockRouterPush).toHaveBeenCalledTimes(valid ? 1 : 0);
+        if (valid) expect(mockRouterPush).toHaveBeenCalledWith("/split/draft-1/results");
+        if (outcome === "unmount") expect(mockReadGeneration).toHaveBeenCalledTimes(1);
+      } finally {
+        if (!alreadyMocked) subscriptions.mockRestore();
+        jest.useRealTimers();
+      }
+    },
+  );
+
+  it.each(["unchanged", "new revision", "new generation"])(
+    "revalidates a queued tap after a second restore interrupts the first read (%s)",
+    async (outcome) => {
+      mockStoreState.ready = true;
+      mockStoreState.restoringBackup = true;
+      mockUseFonts.mockReturnValue([true]);
+      let finishRead!: (value: string | null) => void;
+      const read = new Promise<string | null>((resolve) => { finishRead = resolve; });
+      mockReadGeneration.mockReturnValueOnce(read);
+      render(<RootLayout />);
+      const listener = mockAddNotificationResponseReceivedListener.mock.calls[0][0];
+      act(() => listener({ notification: { request: { content: { data: { url: "/split/draft-1/results" } } } } }));
+      const setRestoring = (active: boolean) => act(() => {
+        mockStoreState.restoringBackup = active;
+        notifyStore();
+      });
+      setRestoring(false);
+      expect(mockReadGeneration).toHaveBeenCalledTimes(1);
+      setRestoring(true);
+      await act(async () => { finishRead(null); await read; });
+      expect(mockRouterPush).not.toHaveBeenCalled();
+      if (outcome === "new revision") mockBackupRevision++;
+      if (outcome === "new generation") mockReadGeneration.mockResolvedValue("replacement");
+      await act(async () => { setRestoring(false); });
+      expect(mockRouterPush).toHaveBeenCalledTimes(outcome === "unchanged" ? 1 : 0);
+      if (outcome === "unchanged") expect(mockRouterPush).toHaveBeenCalledWith("/split/draft-1/results");
+    },
+  );
+
+  it("ignores a prior installation's notification after relaunch with the same split ID", async () => {
+    mockStoreState.ready = true;
+    mockUseFonts.mockReturnValue([true]);
+    mockReadGeneration.mockResolvedValue("current");
+    mockGetLastNotificationResponseAsync.mockResolvedValue({
+      notification: { request: { content: { data: { url: "/split/draft-1/results" } } } },
+    });
+    render(<RootLayout />);
+    await waitFor(() => expect(mockReadGeneration).toHaveBeenCalled());
+    expect(mockRouterPush).not.toHaveBeenCalled();
+    const listener = mockAddNotificationResponseReceivedListener.mock.calls[0][0];
+    await act(async () => listener({ notification: { request: { content: {
+      data: { url: "/split/draft-1/results", reminderGeneration: "current" },
+    } } } }));
+    expect(mockRouterPush).toHaveBeenCalledTimes(1);
   });
 
   it("normalizes absolute notification urls into internal routes", async () => {

@@ -77,6 +77,13 @@ it("includes all eligible announcements in numeric order through the installed v
     .toEqual(["2.12.0"]);
 });
 
+it("includes the backup announcement alongside earlier unseen releases", () => {
+  const { announcements } = jest.requireActual<typeof import("./whatsNewAnnouncements")>("./whatsNewAnnouncements");
+  const unseen = getUnseenAnnouncements(announcements, app.expo.version, "2.14.0");
+  expect(unseen.map(({ version }) => version)).toEqual(["2.15.2", "2.16.0"]);
+  expect(unseen[1].slides[0].title).toBe("whatsNew.backup.title");
+});
+
 it("hides both entry points when the first-install marker covers the bundled announcements", async () => {
   mockGetFirstAsync.mockResolvedValue({ payload: JSON.stringify(app.expo.version) });
   renderAnnouncements();

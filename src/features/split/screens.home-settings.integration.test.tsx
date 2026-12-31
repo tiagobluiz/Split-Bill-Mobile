@@ -123,6 +123,7 @@ jest.mock("./store", () => ({
     5: "overview",
     6: "results",
   },
+  getBackupRevision: jest.fn(() => 0),
   useSplitStore: jest.fn((selector: any) => selector(mockStoreState)),
   getSettlementPreview: jest.fn((record: any) =>
     record
@@ -1087,6 +1088,39 @@ describe("split screens", () => {
     jest.useRealTimers();
   });
 
+  it.each(["timer", "unmount", "replacement"])("ignores a pre-restore deletion on %s", async (path) => {
+    jest.useFakeTimers();
+    mockStoreState.records = [
+      buildRecord({ id: "restored-split", values: { ...buildRecord().values, splitName: "Groceries" } }),
+      buildRecord({ id: "second-split", values: { ...buildRecord().values, splitName: "Dinner" } }),
+    ];
+    const revision = require("./store").getBackupRevision as jest.Mock;
+    revision.mockReturnValue(0);
+    try {
+      const view = render(<HomeScreen />);
+      await act(async () => {});
+      fireEvent(screen.getByLabelText("Open split Groceries"), "longPress");
+      fireEvent.press(screen.getByLabelText("Delete split Groceries"));
+      act(() => jest.advanceTimersByTime(350));
+      expect(screen.getByText("Split deleted")).toBeTruthy();
+      await act(async () => {});
+      revision.mockReturnValue(1);
+      if (path === "timer") act(() => jest.advanceTimersByTime(4000));
+      if (path === "replacement") {
+        fireEvent(screen.getByLabelText("Open split Dinner"), "longPress");
+        fireEvent.press(screen.getByLabelText("Delete split Dinner"));
+        act(() => jest.advanceTimersByTime(350));
+        expect(mockStoreState.removeRecord).not.toHaveBeenCalled();
+      }
+      view.unmount();
+      expect(mockStoreState.removeRecord).not.toHaveBeenCalledWith("restored-split");
+      if (path === "replacement") expect(mockStoreState.removeRecord).toHaveBeenCalledWith("second-split");
+    } finally {
+      revision.mockReturnValue(0);
+      jest.useRealTimers();
+    }
+  });
+
   it("commits a queued home deletion after the undo window expires", async () => {
     jest.useFakeTimers();
     mockStoreState.records = [
@@ -1593,7 +1627,7 @@ describe("split screens", () => {
     toast.mockRestore();
   });
 
-  it("opens Tags and returns using Android back, with the data notice on Settings", () => {
+  it("opens Tags and returns using Android back, with backup settings available", () => {
     const handlers: Array<() => boolean | null | undefined> = [];
     const backSpy = jest.spyOn(BackHandler, "addEventListener").mockImplementation((eventName, handler) => {
       if (eventName === "hardwareBackPress") handlers.push(handler);
@@ -1605,8 +1639,8 @@ describe("split screens", () => {
     expect(screen.getByLabelText("Add tag")).toBeTruthy();
     act(() => { expect(handlers[handlers.length - 1]()).toBe(true); });
     expect(screen.getByText("Organization")).toBeTruthy();
-    expect(screen.getByText(/Deleting this app data/)).toBeTruthy();
-    expect(screen.queryByLabelText("About your data")).toBeNull();
+    expect(screen.getByLabelText("Backup & restore")).toBeTruthy();
+    expect(screen.queryByText("About your data")).toBeNull();
     backSpy.mockRestore();
   });
 

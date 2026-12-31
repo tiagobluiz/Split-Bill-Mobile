@@ -1,4 +1,5 @@
 import * as FileSystem from "expo-file-system/legacy";
+import { waitForBackupPhotos } from "./backupPhotoReads";
 
 import { createId } from "../../domain";
 
@@ -17,6 +18,7 @@ export async function persistGroupPhoto(uri: string | null | undefined) {
 
 export async function removeGroupPhoto(uri: string | null | undefined) {
   if (!uri || !uri.startsWith(GROUP_PHOTO_DIRECTORY)) return;
+  await waitForBackupPhotos();
   await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined);
 }
 

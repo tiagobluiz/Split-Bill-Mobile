@@ -137,11 +137,11 @@ function WhatsNewModal({ slides, onAcknowledge, onClose, onSeeLater }: {
           <Text style={{ fontFamily: FONTS.body, fontSize: 16, color: PALETTE.onSurfaceVariant, marginTop: 8 }}>{t("whatsNew.subtitle")}</Text>
           <View style={[styles.illustration, { height: contentWidth * 9 / 16 }]}>
             <Image source={slide.image} accessibilityIgnoresInvertColors resizeMode="contain" style={styles.illustrationImage} />
+            <Text style={[styles.slideBadge, styles.imageBadge, { backgroundColor: slide.improved ? PALETTE.successContainer : PALETTE.secondaryContainer, color: slide.improved ? PALETTE.onSuccessContainer : PALETTE.primary }]}>{t(slide.improved ? "whatsNew.improved" : "whatsNew.new")}</Text>
           </View>
           <View style={styles.slideCopy}>
-            <Text style={{ fontFamily: FONTS.headlineBold, fontSize: 24, color: PALETTE.onSurface }}>{t(slide.title)}</Text>
+            <Text style={styles.slideTitle}>{t(slide.title)}</Text>
             {slide.paragraphs.map((key) => <Text key={key} style={styles.paragraph}>{t(key)}</Text>)}
-            <Text style={{ alignSelf: "flex-start", overflow: "hidden", backgroundColor: slide.improved ? PALETTE.successContainer : PALETTE.secondaryContainer, color: slide.improved ? PALETTE.onSuccessContainer : PALETTE.primary, fontFamily: FONTS.bodyBold, borderRadius: 16, paddingHorizontal: 12, paddingVertical: 5, marginTop: 16 }}>{t(slide.improved ? "whatsNew.improved" : "whatsNew.new")}</Text>
           </View>
         </View>
         <View style={{ flex: 1, minHeight: 30 }} />
@@ -175,6 +175,24 @@ const styles = StyleSheet.create({
   slideCopy: {
     paddingHorizontal: 10,
     marginTop: 18,
+  },
+  slideTitle: {
+    maxWidth: "100%",
+    fontFamily: FONTS.headlineBold,
+    fontSize: 24,
+    color: PALETTE.onSurface,
+  },
+  slideBadge: {
+    overflow: "hidden",
+    fontFamily: FONTS.bodyBold,
+    borderRadius: 16,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+  },
+  imageBadge: {
+    position: "absolute",
+    top: 12,
+    right: 12,
   },
   paragraph: {
     fontFamily: FONTS.body,

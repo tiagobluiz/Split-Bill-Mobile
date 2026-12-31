@@ -1,10 +1,9 @@
 import { selectSplitSettings } from "../../splitSettingsView";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, BackHandler, Pressable, ToastAndroid, View } from "react-native";
+import { Alert, BackHandler, ToastAndroid } from "react-native";
 import { router, useFocusEffect } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useShallow } from "zustand/react/shallow";
-import { Text as TamaguiText, YStack as TamaguiYStack } from "tamagui";
 
 import {
   AppScreen,
@@ -16,9 +15,8 @@ import {
   trackSplitFlowStarted,
   trackSplitTagsUsed,
 } from "../../../../lib/telemetry";
-import { FONTS, PALETTE } from "../../../../theme/palette";
 import { useTranslation } from "../../../../i18n/provider";
-import { useSplitStore } from "../../store";
+import { getBackupRevision, useSplitStore } from "../../store";
 import { HomeTabBar, type HomeTabKey } from "../shared/homeParts";
 import { HomeHomeTabContent } from "./HomeHomeTabContent";
 import { HomeGroupsTabContent } from "./HomeGroupsTabContent";
@@ -41,6 +39,7 @@ import { countSplitTagUsage } from "../../../../storage/splitList";
 import { buildRecordRoute } from "../../routes";
 import type { ReminderEntry } from "../../reminders";
 import { useTimedUndoNotice } from "../shared/useTimedUndoNotice";
+import { DELETE_UNDO_MS, DeleteUndoBanner } from "../shared/DeleteUndoBanner";
 import { screenStyles } from "../shared/styles";
 import {
   isDefaultSplitTag,
@@ -48,9 +47,8 @@ import {
   type SplitTagIcon,
 } from "../../tags";
 
-const Text = TamaguiText as any;
-const YStack = TamaguiYStack as any;
 
+type PendingRecordDelete = RecordActionTarget & { revision: number };
 type SplitReminderUndoItem = { recordId: string; scheduledForIso: string };
 
 export function HomeScreenView() {
@@ -115,9 +113,11 @@ export function HomeScreenView() {
   if (activeTab === "splits") splitsVisited.current = true;
   const [ownerProfileEditRequest, setOwnerProfileEditRequest] = useState(0);
   const [ownerProfileEditorActive, setOwnerProfileEditorActive] = useState(false);
-  const [pendingDelete, setPendingDelete] = useState<RecordActionTarget | null>(
+  const revision = useSplitStore(() => getBackupRevision());
+  const [queuedDelete, setPendingDelete] = useState<PendingRecordDelete | null>(
     null,
   );
+  const pendingDelete = queuedDelete?.revision === revision ? queuedDelete : null;
   const [selectedRecordActionTarget, setSelectedRecordActionTarget] =
     useState<RecordActionTarget | null>(null);
   const [activityStateFilter, setActivityStateFilter] =
@@ -158,7 +158,7 @@ export function HomeScreenView() {
   const [isCreatingSplit, setIsCreatingSplit] = useState(false);
   const creatingSplitRef = useRef(false);
   const deleteTimeoutRef = useRef<any>(null);
-  const pendingDeleteRef = useRef<RecordActionTarget | null>(null);
+  const pendingDeleteRef = useRef<PendingRecordDelete | null>(null);
   const homeFocusedRef = useRef(false);
   const actionRequestRef = useRef(0);
 
@@ -275,29 +275,33 @@ export function HomeScreenView() {
   );
   const quickEditRecord = records.find((record) => record.id === quickEditRecordId);
 
-  const commitPendingDelete = async (nextPending: RecordActionTarget) => {
+  const commitPendingDelete = async (nextPending: PendingRecordDelete) => {
     clearTimeout(deleteTimeoutRef.current);
     deleteTimeoutRef.current = null;
-    await removeRecord(nextPending.id);
+    try {
+      if (nextPending.revision === getBackupRevision()) await removeRecord(nextPending.id);
+    } catch {
+      Alert.alert(t("home.deleteSplitFailed"), t("common.tryAgain"));
+    }
     setPendingDelete((current) =>
-      current?.id === nextPending.id ? null : current,
+      current === nextPending ? null : current,
     );
   };
 
   const queueDelete = (recordId: string, title: string) => {
-    if (pendingDelete?.id && pendingDelete.id !== recordId) {
-      void removeRecord(pendingDelete.id);
+    if (pendingDelete?.id && pendingDelete.id !== recordId && pendingDelete.revision === getBackupRevision()) {
+      void removeRecord(pendingDelete.id).catch(() => Alert.alert(t("home.deleteSplitFailed"), t("common.tryAgain")));
     }
 
     if (deleteTimeoutRef.current) {
       clearTimeout(deleteTimeoutRef.current);
     }
 
-    const nextPending = { id: recordId, title };
+    const nextPending = { id: recordId, title, revision: getBackupRevision() };
     setPendingDelete(nextPending);
     deleteTimeoutRef.current = setTimeout(() => {
       void commitPendingDelete(nextPending);
-    }, 4000);
+    }, DELETE_UNDO_MS);
   };
 
   useEffect(() => {
@@ -311,8 +315,8 @@ export function HomeScreenView() {
         clearTimeout(deleteTimeoutRef.current);
         deleteTimeoutRef.current = null;
       }
-      if (pendingDeleteOnUnmount) {
-        void removeRecord(pendingDeleteOnUnmount.id);
+      if (pendingDeleteOnUnmount && pendingDeleteOnUnmount.revision === getBackupRevision()) {
+        void removeRecord(pendingDeleteOnUnmount.id).catch(() => Alert.alert(t("home.deleteSplitFailed"), t("common.tryAgain")));
       }
     };
   }, [removeRecord]);
@@ -623,44 +627,12 @@ export function HomeScreenView() {
         hideHomeFooter ? null : (
           <StackedFloatingFooter attached onMeasuredHeight={onMeasuredHeight}>
             {pendingDelete ? (
-              <View style={screenStyles.undoBanner}>
-                <YStack flex={1} gap="$1">
-                  <Text
-                    fontFamily={FONTS.bodyBold}
-                    fontSize={14}
-                    color={PALETTE.onPrimary}
-                  >
-                    {t("home.undoSplitDeleted")}
-                  </Text>
-                  <Text
-                    fontFamily={FONTS.bodyMedium}
-                    fontSize={12}
-                    color="rgba(255,255,255,0.82)"
-                  >
-                    {pendingDelete.title}
-                  </Text>
-                </YStack>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Undo delete"
-                  style={screenStyles.undoButton}
-                  onPress={() => {
-                    clearTimeout(deleteTimeoutRef.current);
-                    deleteTimeoutRef.current = null;
-                    setPendingDelete(null);
-                  }}
-                >
-                  <Text
-                    fontFamily={FONTS.bodyBold}
-                    fontSize={12}
-                    color={PALETTE.onPrimary}
-                    textTransform="uppercase"
-                    letterSpacing={1.6}
-                  >
-                    {t("common.undo")}
-                  </Text>
-                </Pressable>
-              </View>
+              <DeleteUndoBanner message={t("home.undoSplitDeleted")} title={pendingDelete.title}
+                undoLabel="Undo delete" onUndo={() => {
+                  clearTimeout(deleteTimeoutRef.current);
+                  deleteTimeoutRef.current = null;
+                  setPendingDelete(null);
+                }} />
             ) : null}
             <HomeTabBar activeTab={activeTab} onChange={attemptTabChange} />
           </StackedFloatingFooter>

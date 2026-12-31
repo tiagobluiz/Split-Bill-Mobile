@@ -308,10 +308,12 @@ export function ToastNotice({
 export function SplitNoticeModal({
   title = t("common.almostThere"),
   messages,
+  dismissLabel = t("modal.dismissNotice"),
   onDismiss,
 }: {
   title?: string;
   messages: string[];
+  dismissLabel?: string;
   onDismiss: () => void;
 }) {
   if (messages.length === 0) {
@@ -322,7 +324,7 @@ export function SplitNoticeModal({
     <FormBottomSheet title={title} onClose={onDismiss}>
       <YStack gap="$3">
         {messages.map((message) => <Text key={message} fontFamily={FONTS.bodyMedium} fontSize={15} lineHeight={22} color={PALETTE.onSurfaceVariant}>{message}</Text>)}
-        <Pressable accessibilityRole="button" accessibilityLabel={t("modal.dismissNotice")} style={screenStyles.splitNoticeButton} onPress={onDismiss}>
+        <Pressable accessibilityRole="button" accessibilityLabel={dismissLabel} style={screenStyles.splitNoticeButton} onPress={onDismiss}>
           <Text fontFamily={FONTS.bodyBold} fontSize={14} color={PALETTE.onPrimary}>{t("common.ok")}</Text>
         </Pressable>
       </YStack>

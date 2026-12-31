@@ -1,0 +1,5 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": { "modules": ["BackupFolderModule"] },
+  "android": { "modules": ["com.miagology.backupfolder.BackupFolderModule"] }
+}
